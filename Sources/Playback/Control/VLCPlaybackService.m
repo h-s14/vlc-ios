@@ -122,6 +122,8 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
     NSString *_primaryVideoSubtitleTrackId;
     NSString *_secondaryVideoSubtitleTrackId;
     BOOL _pendingSubtitleSlaveSelection;
+    BOOL _pendingAudioTrackRestore;
+    BOOL _pendingSubtitleTrackRestore;
 }
 
 #if !TARGET_OS_WATCH
@@ -674,31 +676,68 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
 
     if (media) {
         if (media.isNew) {
+            _pendingAudioTrackRestore = NO;
+            _pendingSubtitleTrackRestore = NO;
             [self disableSubtitlesIfNeeded];
             return;
         }
 
-        BOOL disableSubtitles = [[NSUserDefaults standardUserDefaults] boolForKey:kVLCSettingDisableSubtitles];
+        _pendingAudioTrackRestore = YES;
+        _pendingSubtitleTrackRestore = YES;
+        [self _applyPendingTrackRestore];
+    } else {
+        _pendingAudioTrackRestore = NO;
+        _pendingSubtitleTrackRestore = NO;
+        [self disableSubtitlesIfNeeded];
+    }
+}
 
-        NSArray *audioTracks = _mediaPlayer.audioTracks;
-        if (media.audioTrackIndex < audioTracks.count) {
+/* libvlc 4 only reports tracks once the media is opened, which is usually after
+ * restoreAudioAndSubtitleTrack runs. Selections whose tracks do not exist yet
+ * stay pending and are applied from mediaPlayerTrackAdded:withType:. */
+- (void)_applyPendingTrackRestore
+{
+    if (!_pendingAudioTrackRestore && !_pendingSubtitleTrackRestore) {
+        return;
+    }
+
+    VLCMLMedia *media = [VLCMLMedia mediaForPlayingMedia:_mediaPlayer.media];
+    if (!media || media.isNew) {
+        _pendingAudioTrackRestore = NO;
+        _pendingSubtitleTrackRestore = NO;
+        return;
+    }
+
+    NSArray *audioTracks = _mediaPlayer.audioTracks;
+    if (_pendingAudioTrackRestore && media.audioTrackIndex < (NSInteger)audioTracks.count) {
+        _pendingAudioTrackRestore = NO;
+        if (media.audioTrackIndex >= 0) {
             VLCMediaPlayerTrack *track = audioTracks[media.audioTrackIndex];
             track.selectedExclusively = YES;
         }
-
-        if (disableSubtitles) {
-            _primaryVideoSubtitleTrackId = nil;
-            _secondaryVideoSubtitleTrackId = nil;
-            [self syncVideoSubtitleState];
-            return;
-        } else {
-            [_mediaPlayer deselectAllTextTracks];
-            [self selectPrimaryVideoSubtitleAtIndex:media.primarySubtitleTrackIndex];
-            [self selectSecondaryVideoSubtitleAtIndex:media.secondarySubtitleTrackIndex];
-        }
-    } else {
-        [self disableSubtitlesIfNeeded];
     }
+
+    if (!_pendingSubtitleTrackRestore) {
+        return;
+    }
+
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:kVLCSettingDisableSubtitles]) {
+        _pendingSubtitleTrackRestore = NO;
+        _primaryVideoSubtitleTrackId = nil;
+        _secondaryVideoSubtitleTrackId = nil;
+        [self syncVideoSubtitleState];
+        return;
+    }
+
+    NSInteger textTrackCount = _mediaPlayer.textTracks.count;
+    if (media.primarySubtitleTrackIndex >= textTrackCount || media.secondarySubtitleTrackIndex >= textTrackCount) {
+        return;
+    }
+
+    _pendingSubtitleTrackRestore = NO;
+    [_mediaPlayer deselectAllTextTracks];
+    [self selectPrimaryVideoSubtitleAtIndex:media.primarySubtitleTrackIndex];
+    [self selectSecondaryVideoSubtitleAtIndex:media.secondarySubtitleTrackIndex];
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context
@@ -1266,12 +1305,10 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
 
 - (void)mediaPlayerTrackAdded:(NSString *)trackId withType:(VLCMediaTrackType)trackType
 {
-    if (trackType != VLCMediaTrackTypeText) {
-        return;
-    }
-
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!self->_pendingSubtitleSlaveSelection) {
+        [self _applyPendingTrackRestore];
+
+        if (trackType != VLCMediaTrackTypeText || !self->_pendingSubtitleSlaveSelection) {
             return;
         }
 
