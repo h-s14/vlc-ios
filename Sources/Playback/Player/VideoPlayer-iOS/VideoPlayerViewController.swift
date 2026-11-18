@@ -952,12 +952,19 @@ class VideoPlayerViewController: PlayerViewController {
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        videoPlayerButtons()
+    }
+
+    // Show the controls on rotation and resizing only. On iPad, hiding the
+    // controls also hides the status bar, which changes the trait collection,
+    // so doing this on trait changes brings the controls straight back.
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+
         if playbackService.isPlaying && playerController.isControlsHidden && overlayCardView == nil {
             setControlsHidden(false, animated: true)
             resetIdleTimer()
         }
-
-        videoPlayerButtons()
     }
 
     @objc private func handleLongPressGesture(_ gestureRecognizer: UILongPressGestureRecognizer) {
