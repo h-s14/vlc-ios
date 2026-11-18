@@ -212,6 +212,8 @@ NS_SWIFT_NAME(PlaybackService)
 - (void)playMediaList:(VLCMediaList *)mediaList firstIndex:(NSInteger)index subtitlesFilePath:(nullable NSString *)subsFilePath completion:(void (^ __nullable)(BOOL success))completion;
 - (void)addAudioToCurrentPlaybackFromURL:(NSURL *)audioURL;
 - (void)addSubtitlesToCurrentPlaybackFromURL:(NSURL *)subtitleURL;
+/// Applies the subtitle font size setting to the current playback.
+- (void)applySubtitleFontSizeFromDefaults;
 
 - (void)setAmplification:(CGFloat)amplification forBand:(unsigned int)index;
 - (CGFloat)amplificationOfBand:(unsigned int)index;

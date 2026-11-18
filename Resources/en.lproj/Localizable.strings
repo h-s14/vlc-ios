@@ -933,6 +933,7 @@
 "SECOND_SUBTITLE" = "Second Subtitle";
 "SYNC" = "Sync";
 "NO_DELAY" = "No delay";
+"SUBTITLE_TEXT_SIZE" = "Text Size";
 "SUBTITLE_ASSIGN_PRIMARY" = "Assign primary subtitle";
 "SUBTITLE_ASSIGN_SECONDARY" = "Assign secondary subtitle";
 "LAST_PLAYED" = "Last played";

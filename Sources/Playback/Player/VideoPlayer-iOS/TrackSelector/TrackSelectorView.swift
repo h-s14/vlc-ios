@@ -103,6 +103,23 @@ final class TrackSelectorView: UIView {
         return row
     }()
 
+    private lazy var textSizeRow: RoundedCornerPlayerButton = {
+        let row = RoundedCornerPlayerButton(showsChevron: false)
+        row.setIcon(systemName: "textformat.size")
+        row.addTarget(self, action: #selector(didTapTextSize), for: .touchUpInside)
+        return row
+    }()
+
+    /// Values of the subtitle font size setting, smallest text first.
+    /// The setting stores libvlc's legacy relative size, where smaller means larger text.
+    private static let textSizes: [(titleKey: String, value: String)] = [
+        ("SETTINGS_SUBTITLES_FONTSIZE_SMALLEST", "20"),
+        ("SETTINGS_SUBTITLES_FONTSIZE_SMALL", "18"),
+        ("SETTINGS_SUBTITLES_FONTSIZE_NORMAL", "16"),
+        ("SETTINGS_SUBTITLES_FONTSIZE_LARGE", "12"),
+        ("SETTINGS_SUBTITLES_FONTSIZE_LARGEST", "6"),
+    ]
+
     private lazy var loadButton: RoundedCornerPlayerButton = {
         let button = RoundedCornerPlayerButton(showsChevron: true)
         button.setIcon(systemName: "doc.badge.plus")
@@ -192,6 +209,7 @@ final class TrackSelectorView: UIView {
         addSubview(downloadButton)
         addSubview(syncRow)
         addSubview(secondSubtitleButton)
+        addSubview(textSizeRow)
 
         let inset = Metrics.horizontalInset
         let heightConstraint = tableView.heightAnchor.constraint(equalToConstant: 0)
@@ -223,6 +241,7 @@ final class TrackSelectorView: UIView {
         let isSubtitles = (activeTab == .subtitles)
         secondSubtitleButton.isHidden = !isSubtitles || subtitleRows.isEmpty
         downloadButton.isHidden = !isSubtitles
+        textSizeRow.isHidden = !isSubtitles
 
         if isSubtitles {
             footerConstraints = pairConstraints(left: secondSubtitleButton, right: syncRow)
@@ -231,7 +250,12 @@ final class TrackSelectorView: UIView {
                     loadButton.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Metrics.bottomInset),
                     secondSubtitleButton.bottomAnchor.constraint(equalTo: loadButton.topAnchor,
                                                                  constant: -Metrics.footerRowSpacing),
-                    tableView.bottomAnchor.constraint(equalTo: secondSubtitleButton.topAnchor,
+                    textSizeRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Metrics.horizontalInset),
+                    textSizeRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Metrics.horizontalInset),
+                    textSizeRow.heightAnchor.constraint(equalToConstant: Metrics.footerRowHeight),
+                    textSizeRow.bottomAnchor.constraint(equalTo: secondSubtitleButton.topAnchor,
+                                                        constant: -Metrics.footerRowSpacing),
+                    tableView.bottomAnchor.constraint(equalTo: textSizeRow.topAnchor,
                                                       constant: -Metrics.tableToFooter),
                 ]
         } else {
@@ -302,7 +326,28 @@ final class TrackSelectorView: UIView {
         loadButton.update(title: NSLocalizedString("LOAD_EXTERNAL", comment: ""))
         updateSecondSubtitleIcon()
         updateSyncSummary()
+        updateTextSizeSummary()
         reloadTable()
+    }
+
+    private var currentTextSizeIndex: Int {
+        let value = UserDefaults.standard.string(forKey: kVLCSettingSubtitlesFontSize)
+        return Self.textSizes.firstIndex { $0.value == value }
+            ?? Self.textSizes.firstIndex { $0.value == kVLCSettingSubtitlesFontSizeDefaultValue } ?? 0
+    }
+
+    private func updateTextSizeSummary() {
+        let settingsBundle = NSObject().getSettingsBundle()
+        let titleKey = Self.textSizes[currentTextSizeIndex].titleKey
+        let summary = settingsBundle?.localizedString(forKey: titleKey, value: titleKey, table: "Root") ?? titleKey
+        textSizeRow.update(title: NSLocalizedString("SUBTITLE_TEXT_SIZE", comment: ""), summary: summary)
+    }
+
+    @objc private func didTapTextSize() {
+        let next = (currentTextSizeIndex + 1) % Self.textSizes.count
+        UserDefaults.standard.set(Self.textSizes[next].value, forKey: kVLCSettingSubtitlesFontSize)
+        playbackService.applySubtitleFontSizeFromDefaults()
+        updateTextSizeSummary()
     }
 
     private func updateSecondSubtitleIcon() {

@@ -237,6 +237,18 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
     [_mediaPlayer addPlaybackSlave:audioURL type:VLCMediaPlaybackSlaveTypeAudio enforce:YES];
 }
 
+- (void)applySubtitleFontSizeFromDefaults
+{
+    /* The setting stores the legacy relative font size, where 16 is normal and
+     * smaller values mean larger text. libvlc 4 ignores that option, so convert
+     * it to a text scale, which also applies to the media already playing. */
+    NSInteger relativeSize = [[NSUserDefaults standardUserDefaults] integerForKey:kVLCSettingSubtitlesFontSize];
+    if (relativeSize <= 0) {
+        relativeSize = kVLCSettingSubtitlesFontSizeDefaultValue.integerValue;
+    }
+    _mediaPlayer.currentSubTitleFontScale = 16.0f / (float)relativeSize;
+}
+
 - (void)addSubtitlesToCurrentPlaybackFromURL:(NSURL *)subtitleURL
 {
     if ([_mediaPlayer addPlaybackSlave:subtitleURL type:VLCMediaPlaybackSlaveTypeSubtitle enforce:YES] == 0) {
@@ -1156,10 +1168,10 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wundeclared-selector"
                 [self->_mediaPlayer performSelector:@selector(setTextRendererFont:) withObject:[defaults objectForKey:kVLCSettingSubtitlesFont]];
-                [self->_mediaPlayer performSelector:@selector(setTextRendererFontSize:) withObject:[defaults objectForKey:kVLCSettingSubtitlesFontSize]];
                 [self->_mediaPlayer performSelector:@selector(setTextRendererFontColor:) withObject:[defaults objectForKey:kVLCSettingSubtitlesFontColor]];
                 [self->_mediaPlayer performSelector:@selector(setTextRendererFontForceBold:) withObject:[defaults objectForKey:kVLCSettingSubtitlesBoldFont]];
 #pragma clang diagnostic pop
+                [self applySubtitleFontSizeFromDefaults];
 
                 if (![self _applyStartPositionIfNeeded]) {
 #if !TARGET_OS_TV
