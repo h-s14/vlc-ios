@@ -18,8 +18,6 @@
 #import "VLC-Swift.h"
 #if TARGET_OS_TV
 #import "VLCFullscreenMovieTVViewController.h"
-#else
-#import "UIStackView+Orientation.h"
 #endif
 
 static NSString *const VLCPlayerDisplayControllerDisplayModeKey = @"VLCPlayerDisplayControllerDisplayMode";
@@ -190,14 +188,15 @@ static NSString *const VLCPlayerDisplayControllerDisplayModeKey = @"VLCPlayerDis
         [self setDisplayMode:VLCPlayerDisplayControllerDisplayModeFullscreen];
     }
 
-    if ([notification.userInfo[kVLCPlayerOpenInMiniPlayer] isEqual: @YES]) {
+    if ([notification.userInfo[kVLCPlayerOpenInMiniPlayer] isEqual: @YES] && ![self _presentedPlaybackController]) {
         [self setDisplayMode:VLCPlayerDisplayControllerDisplayModeMiniplayer];
     }
 
     switch (self.displayMode) {
         case VLCPlayerDisplayControllerDisplayModeFullscreen:
-            if ((media.type == VLCMLMediaTypeAudio || _playbackController.playAsAudio || expectsAudioOnlyContent) &&
-                _playbackController.numberOfVideoTracks == 0) {
+            if (_playbackController.playAsAudio ||
+                ((media.type == VLCMLMediaTypeAudio || expectsAudioOnlyContent) &&
+                 _playbackController.numberOfVideoTracks == 0)) {
                 [self _presentAudioPlayerViewIfNeeded];
             } else {
                 [self _presentFullscreenPlaybackViewIfNeeded];
@@ -213,7 +212,10 @@ static NSString *const VLCPlayerDisplayControllerDisplayModeKey = @"VLCPlayerDis
 
 - (void)playbackDidStop:(NSNotification *)notification
 {
-    [self dismissPlaybackView];
+    BOOL playbackFailed = [notification.userInfo[VLCPlaybackServicePlaybackDidStopFailed] boolValue];
+    if (!playbackFailed || ![self _isPresentingFullscreenVideo]) {
+        [self dismissPlaybackView];
+    }
     _currentMediaType = VLCMLMediaTypeUnknown;
 }
 
@@ -275,6 +277,17 @@ static NSString *const VLCPlayerDisplayControllerDisplayModeKey = @"VLCPlayerDis
     }
 
     return ((UINavigationController *)presentedController).topViewController;
+}
+
+- (BOOL)_isPresentingFullscreenVideo
+{
+    if (self.displayMode != VLCPlayerDisplayControllerDisplayModeFullscreen) {
+        return NO;
+    }
+
+    UIViewController *presentedController = [self _presentedPlaybackController];
+    return presentedController != nil &&
+           ![presentedController isKindOfClass:[VLCAudioPlayerViewController class]];
 }
 
 - (BOOL)_isPlaybackControllerPresentedOrTransitioning:(UIViewController *)playbackController
@@ -520,7 +533,7 @@ static NSString *const VLCPlayerDisplayControllerDisplayModeKey = @"VLCPlayerDis
     if (@available(iOS 16, *)) {
         UIWindowScene *windowScene = self.view.window.windowScene;
         if (windowScene) {
-            id geometry = [[VLCWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:UIInterfaceOrientationMaskAllButUpsideDown];
+            UIWindowSceneGeometryPreferencesIOS *geometry = [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:UIInterfaceOrientationMaskAllButUpsideDown];
             [windowScene requestGeometryUpdateWithPreferences:geometry errorHandler:nil];
             [self setNeedsUpdateOfSupportedInterfaceOrientations];
         }

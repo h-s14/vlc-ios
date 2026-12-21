@@ -57,6 +57,7 @@ NSString *const VLCPlaybackServiceShuffleModeUpdated = @"VLCPlaybackServiceShuff
 NSString *const VLCPlaybackServiceMediaListDidChange = @"VLCPlaybackServiceMediaListDidChange";
 NSString *const VLCPlaybackServiceMediaDurationDidChange = @"VLCPlaybackServiceMediaDurationDidChange";
 NSString *const VLCPlaybackServicePlaybackDidMoveOnToNextItem = @"VLCPlaybackServicePlaybackDidMoveOnToNextItem";
+NSString *const VLCPlaybackServicePlaybackDidStopFailed = @"VLCPlaybackServicePlaybackDidStopFailed";
 NSString *const VLCPlaybackServiceSleepTimerDidChange = @"VLCPlaybackServiceSleepTimerDidChange";
 NSString *const VLCLastPlaylistPlayedMedia = @"LastPlaylistPlayedMedia";
 
@@ -77,8 +78,10 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
     VLCMediaPlayer *_backgroundDummyPlayer;
     VLCMediaPlayer *_mediaPlayer;
     VLCMediaListPlayer *_listPlayer;
+    NSArray *_listPlayerOptions;
     BOOL _shouldResumePlaying;
     BOOL _sessionWillRestart;
+    NSUInteger _consecutivePlaybackFailures;
     VLCMedia *_openedMedia;
     VLCMediaPlayerTrack *videoTrack;
 
@@ -97,19 +100,24 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
     float _positionToRestore;
     float _startPosition;
     BOOL _externalAudioPlaybackDeviceConnected;
+    BOOL _pausedOnCork;
 
     NSLock *_playbackSessionManagementLock;
 
     void (^_playbackCompletion)(BOOL success);
+    BOOL _lastPlaybackFailed;
 #if !TARGET_OS_WATCH
     VLCDialogProvider *_dialogProvider;
     VLCCustomDialogRendererHandler *_customDialogHandler;
+    VLCDialogProvider *_playerDialogProvider;
+    VLCCustomDialogRendererHandler *_playerDialogHandler;
 #else
     CustomSwiftUIDialogObjCBridge *_swiftUIDialogProvider;
 #endif
     VLCPlayerDisplayController *_playerDisplayController;
 
     NSMutableArray *_openedLocalURLs;
+    NSMutableDictionary<NSURL *, NSString *> *_httpAuthTokens;
 
     NSInteger _currentIndex;
     VLCMLMedia *_currentlyPlayingLibraryMedia;
@@ -124,6 +132,8 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
     BOOL _pendingSubtitleSlaveSelection;
     BOOL _pendingAudioTrackRestore;
     BOOL _pendingSubtitleTrackRestore;
+    BOOL _needsMediaListSave;
+    BOOL _needsInitialPlayback;
 }
 
 #if !TARGET_OS_WATCH
@@ -202,9 +212,6 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
         [defaultCenter addObserver:self selector:@selector(audioSessionRouteChange:)
                               name:AVAudioSessionRouteChangeNotification object:nil];
 
-        [defaultCenter addObserver:self selector:@selector(handleInterruption:)
-                              name:AVAudioSessionInterruptionNotification object:nil];
-
         // appkit because we neeed to know when we go to background in order to stop the video, so that we don't crash
 #if !TARGET_OS_WATCH
         [defaultCenter addObserver:self selector:@selector(applicationWillResignActive:)
@@ -225,6 +232,7 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
         _mediaList = [[VLCMediaList alloc] init];
 
         _openedLocalURLs = [[NSMutableArray alloc] init];
+        _httpAuthTokens = [[NSMutableDictionary alloc] init];
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_externalAudioPlaybackDeviceConnected = [self isExternalAudioPlaybackDeviceConnected];
         });
@@ -271,7 +279,7 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
     _pathToExternalSubtitlesFile = subsFilePath;
 
     _sessionWillRestart = _playerIsSetup;
-    _playerIsSetup ? [self stopPlayback] : [self startPlayback];
+    _playerIsSetup ? [self _stopPlayback] : [self startPlayback];
 
 #if TARGET_OS_TV
     VLCFullscreenMovieTVViewController *movieVC = [VLCFullscreenMovieTVViewController fullscreenMovieTVViewController];
@@ -284,6 +292,12 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
 #endif
 }
 
+- (void)addHTTPAuthToken:(NSString *)token forOrigin:(NSURL *)origin
+{
+    _httpAuthTokens[origin] = token;
+    [_listPlayer.mediaPlayer.libraryInstance addHTTPAuthToken:token forOrigin:origin realm:nil scopes:nil];
+}
+
 -(void)configurePlaybackWithMediaAtIndex:(NSInteger)index fromMediaList:(VLCMediaList *)mediaList
 {
     self.mediaList = mediaList;
@@ -291,6 +305,7 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
     _currentIndex = (int)index;
     [self _setupPlayer];
     [_listPlayer.mediaPlayer setMedia:[mediaList mediaAtIndex:index]];
+    _needsInitialPlayback = YES;
 }
 
 - (VLCTime *)playedTime
@@ -309,7 +324,51 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
                             initWithDialogProvider:_dialogProvider];
     _dialogProvider.customRenderer = _customDialogHandler;
 }
+
+- (void)setupPlayerDialogProviderIfNeeded
+{
+    /* a player created with custom options runs on its own libVLC instance,
+     * which needs its own dialog provider to show login or certificate prompts */
+    VLCLibrary *library = _mediaPlayer.libraryInstance;
+    if (_playerDialogProvider || !library || library == [VLCLibrary sharedLibrary]) {
+        return;
+    }
+    _playerDialogProvider = [[VLCDialogProvider alloc] initWithLibrary:library customUI:YES];
+    _playerDialogHandler = [[VLCCustomDialogRendererHandler alloc]
+                            initWithDialogProvider:_playerDialogProvider];
+    _playerDialogProvider.customRenderer = _playerDialogHandler;
+}
 #endif
+
+- (void)releaseListPlayer
+{
+    @try {
+        [_mediaPlayer removeObserver:self forKeyPath:@"time"];
+    }
+    @catch (NSException *exception) {
+        APLog(@"media player failed to remove time observer");
+    }
+    _mediaPlayer.delegate = nil;
+    _listPlayer.delegate = nil;
+
+    __block VLCMediaListPlayer *oldListPlayer = _listPlayer;
+    __block VLCMediaPlayer *oldMediaPlayer = _mediaPlayer;
+    _mediaPlayer = nil;
+    _listPlayer = nil;
+    _listPlayerOptions = nil;
+    _pausedOnCork = NO;
+#if TARGET_OS_IOS
+    _mediaController = nil;
+#endif
+#if !TARGET_OS_WATCH
+    _playerDialogProvider = nil;
+    _playerDialogHandler = nil;
+#endif
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        oldListPlayer = nil;
+        oldMediaPlayer = nil;
+    });
+}
 
 - (void)startPlayback
 {
@@ -340,7 +399,7 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
     if (!self.mediaList) {
         APLog(@"%s: no URL and no media list set, stopping playback", __PRETTY_FUNCTION__);
         [_playbackSessionManagementLock unlock];
-        [self stopPlayback];
+        [self _stopPlayback];
         return;
     }
 
@@ -385,6 +444,18 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
     if (!audioTimeStretch) {
         [libVLCOptions addObject:[NSString stringWithFormat:@"--no-%@", kVLCSettingStretchAudio]];
     }
+#if !TARGET_OS_WATCH
+    if (![[userDefaults objectForKey:kVLCSettingSubtitlesInBlackBars] boolValue]) {
+        [libVLCOptions addObject:[NSString stringWithFormat:@"--%@=0", kVLCSettingSubtitlesInBlackBars]];
+    }
+#endif
+
+    /* the options are only applied when the player is created, so recreate it
+     * if they changed since then, e.g. after a setting was toggled */
+    if (_listPlayer && ![_listPlayerOptions isEqualToArray:libVLCOptions]) {
+        APLog(@"libVLC options changed, recreating the list player");
+        [self releaseListPlayer];
+    }
 
     if (!_listPlayer) {
         NSUInteger optionCount = libVLCOptions.count;
@@ -396,11 +467,20 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
             _listPlayer = [[VLCMediaListPlayer alloc] initWithDrawable:self];
         }
         _mediaPlayer = _listPlayer.mediaPlayer;
+        _listPlayerOptions = [libVLCOptions copy];
         [_mediaPlayer addObserver:self forKeyPath:@"time" options:0 context:nil];
+#if !TARGET_OS_WATCH
+        [self setupPlayerDialogProviderIfNeeded];
+#endif
     } else {
         APLog(@"Reusing exising list player %@ with media player %@", _listPlayer, _mediaPlayer);
     }
     _listPlayer.delegate = self;
+
+    VLCLibrary *library = _listPlayer.mediaPlayer.libraryInstance;
+    [_httpAuthTokens enumerateKeysAndObjectsUsingBlock:^(NSURL *origin, NSString *token, BOOL *stop) {
+        [library addHTTPAuthToken:token forOrigin:origin realm:nil scopes:nil];
+    }];
 
     NSMutableArray *debugLoggers = [NSMutableArray array];
 #if MEDIA_PLAYBACK_DEBUG
@@ -464,6 +544,7 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
     if ([defaults boolForKey:kVLCPlayerShouldRememberState]) {
         VLCRepeatMode repeatMode = [defaults integerForKey:kVLCPlayerIsRepeatEnabled];
         [_listPlayer setRepeatMode:repeatMode];
+        _shuffleMode = [defaults boolForKey:kVLCPlayerIsShuffleEnabled];
     }
 
     BOOL equalizerEnabled = ![userDefaults boolForKey:kVLCSettingEqualizerProfileDisabled];
@@ -561,10 +642,12 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
     _mediaPlayer.videoFitMode = VLCVideoFitSmaller;
 
     _playerIsSetup = YES;
+    _consecutivePlaybackFailures = 0;
 
     [_playbackSessionManagementLock unlock];
 
     [[NSNotificationCenter defaultCenter] postNotificationName:VLCPlaybackServiceMediaListDidChange object:self];
+    [self setNeedsMediaListSave];
 }
 
 - (void)_playNewMedia
@@ -584,6 +667,14 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
 
 - (void)stopPlayback
 {
+    [self _stopPlayback];
+#if !TARGET_OS_WATCH
+    [[NSFileManager defaultManager] removeItemAtURL:[self savedMediaListURL] error:nil];
+#endif
+}
+
+- (void)_stopPlayback
+{
     self.stopAfterCurrentItem = NO;
 
     BOOL ret = [_playbackSessionManagementLock tryLock];
@@ -602,6 +693,7 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
 
     _currentlyPlayingLibraryMedia = nil;
     _metadataMediaURL = nil;
+    _needsInitialPlayback = NO;
 
     if (_playerIsSetup) {
         _isInFillToScreen = NO; // reset _isInFillToScreen after playback is finished
@@ -655,7 +747,9 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
         });
     } else {
         [self cancelSleepTimer];
-        [[NSNotificationCenter defaultCenter] postNotificationName:VLCPlaybackServicePlaybackDidStop object:self];
+        NSDictionary *userInfo = @{VLCPlaybackServicePlaybackDidStopFailed: @(self->_lastPlaybackFailed)};
+        self->_lastPlaybackFailed = NO;
+        [[NSNotificationCenter defaultCenter] postNotificationName:VLCPlaybackServicePlaybackDidStop object:self userInfo:userInfo];
     }
 }
 
@@ -1176,11 +1270,6 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
     return [_mediaPlayer remainingTime];
 }
 
-- (void)setAudioPassthrough:(BOOL)shouldPass
-{
-    _mediaPlayer.audio.passthrough = shouldPass;
-}
-
 - (void)mediaPlayerStateChanged:(VLCMediaPlayerState)currentState
 {
 #if !TARGET_OS_WATCH
@@ -1192,10 +1281,13 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
     }
 #endif
 
+    VLCMedia *failedMedia = currentState == VLCMediaPlayerStateError ? _mediaPlayer.media : nil;
+
     dispatch_async(dispatch_get_main_queue(), ^{
         switch (currentState) {
             case VLCMediaPlayerStateOpening: {
                 APLog(@"%s: opening", __func__);
+                self->_needsInitialPlayback = NO;
                 self->_openedMedia = self->_mediaPlayer.media;
                 self->_pendingSubtitleSlaveSelection = NO;
 
@@ -1219,6 +1311,9 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
                 }
                 [self restoreDelaysForMedia:[VLCMLMedia mediaForPlayingMedia:self->_mediaPlayer.media]];
                 [self setNeedsMetadataUpdate];
+#if !TARGET_OS_WATCH
+                [self saveCurrentlyPlayingMediaIdentifier];
+#endif
                 [[NSNotificationCenter defaultCenter] postNotificationName:VLCPlaybackServicePlaybackDidStart object:self userInfo:@{
                     kVLCPlayerOpenInMiniPlayer: @(self->_openInMiniPlayer),
                     kVLCPlayerExpectsAudioOnlyContent: @(self.expectsAudioOnlyContent)
@@ -1243,11 +1338,16 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
 
             case VLCMediaPlayerStateError: {
                 APLog(@"%s: playback failed", __func__);
+                self->_consecutivePlaybackFailures++;
+                if ([self _canMoveOnAfterFailureOfMedia:failedMedia]) {
+                    break;
+                }
+                self->_lastPlaybackFailed = YES;
                 dispatch_async(dispatch_get_main_queue(),^{
                     [[NSNotificationCenter defaultCenter] postNotificationName:VLCPlaybackServicePlaybackDidFail object:self];
                 });
                 self->_sessionWillRestart = NO;
-                [self stopPlayback];
+                [self _stopPlayback];
             } break;
             case VLCMediaPlayerStateStopping: {
                 APLog(@"%s: stopping", __func__);
@@ -1262,7 +1362,7 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
                 if ([self->_listPlayer.mediaList indexOfMedia:self->_mediaPlayer.media] == listCount - 1
                     && self.repeatMode == VLCDoNotRepeat) {
                     self->_sessionWillRestart = NO;
-                    [self stopPlayback];
+                    [self _stopPlayback];
                 }
             } break;
             default:
@@ -1286,6 +1386,22 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
     });
 }
 
+- (BOOL)_canMoveOnAfterFailureOfMedia:(VLCMedia *)media
+{
+    if (self.repeatMode == VLCRepeatCurrentItem) {
+        return NO;
+    }
+
+    VLCMediaList *mediaList = _listPlayer.mediaList;
+    NSUInteger count = mediaList.count;
+    NSUInteger index = [mediaList indexOfMedia:media];
+    if (index == NSNotFound || _consecutivePlaybackFailures >= count) {
+        return NO;
+    }
+
+    return self.repeatMode == VLCRepeatAllItems || index < count - 1;
+}
+
 - (void)mediaPlayerBufferingChanged:(float)progress
 {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -1303,10 +1419,32 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
     });
 }
 
+- (void)mediaPlayerCorkChanged:(BOOL)corked
+{
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (corked) {
+            if (self->_mediaPlayer.isPlaying) {
+                self->_pausedOnCork = YES;
+                [self->_mediaPlayer pause];
+                [self savePlaybackState];
+            }
+        } else if (self->_pausedOnCork) {
+            self->_pausedOnCork = NO;
+            [self->_mediaPlayer play];
+        }
+    });
+}
+
 - (void)mediaPlayerTrackAdded:(NSString *)trackId withType:(VLCMediaTrackType)trackType
 {
     dispatch_async(dispatch_get_main_queue(), ^{
+        self->_consecutivePlaybackFailures = 0;
+
         [self _applyPendingTrackRestore];
+
+        if ([self.delegate respondsToSelector:@selector(mediaPlayerTrackAdded:forPlaybackService:)]) {
+            [self.delegate mediaPlayerTrackAdded:trackType forPlaybackService:self];
+        }
 
         if (trackType != VLCMediaTrackTypeText || !self->_pendingSubtitleSlaveSelection) {
             return;
@@ -1361,6 +1499,10 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
 
 - (void)play
 {
+    if (_needsInitialPlayback) {
+        [_listPlayer playMedia:_mediaPlayer.media];
+        return;
+    }
     [_listPlayer play];
 }
 
@@ -1407,6 +1549,7 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
         }
     }
 
+    [self setNeedsMediaListSave];
     [[NSNotificationCenter defaultCenter] postNotificationName:VLCPlaybackServiceMediaListDidChange object:self];
     if ([self.delegate respondsToSelector:@selector(reloadPlayQueue)])
         [self.delegate reloadPlayQueue];
@@ -1553,7 +1696,7 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
             [[NSNotificationCenter defaultCenter]
              postNotificationName:VLCPlaybackServicePlaybackMetadataDidChange object:self];
         } else if (self.repeatMode == VLCDoNotRepeat) {
-            [self stopPlayback];
+            [self _stopPlayback];
         }
         return NO;
     }
@@ -2049,24 +2192,6 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
 
 #pragma mark - AVAudioSession Notification Observers
 
-- (void)handleInterruption:(NSNotification *)notification
-{
-    NSDictionary *userInfo = notification.userInfo;
-
-    if (!userInfo || !userInfo[AVAudioSessionInterruptionTypeKey]) {
-        return;
-    }
-
-    NSUInteger interruptionType = [userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
-
-    if (interruptionType == AVAudioSessionInterruptionTypeBegan) {
-        [_mediaPlayer pause];
-    } else if (interruptionType == AVAudioSessionInterruptionTypeEnded
-               && [userInfo[AVAudioSessionInterruptionOptionKey] unsignedIntegerValue] == AVAudioSessionInterruptionOptionShouldResume) {
-        [_mediaPlayer play];
-    }
-}
-
 - (BOOL)isExternalAudioPlaybackDeviceConnected
 {
     /* check what output device is currently connected
@@ -2215,6 +2340,7 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
     NSUInteger selectedIndex = selected ? [effectiveList indexOfMedia:selected] : NSNotFound;
     _currentIndex = selectedIndex != NSNotFound ? selectedIndex : 0;
     _listPlayer.mediaList = effectiveList;
+    [self setNeedsMediaListSave];
 
     [[NSNotificationCenter defaultCenter] postNotificationName:VLCPlaybackServiceMediaListDidChange object:self];
     if ([self.delegate respondsToSelector:@selector(reloadPlayQueue)])
@@ -2470,7 +2596,7 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
 - (void)sleepTimerFired
 {
     [self cancelSleepTimer];
-    [self stopPlayback];
+    [self _stopPlayback];
 }
 
 - (void)setStopAfterCurrentItem:(BOOL)stopAfterCurrentItem
@@ -2619,9 +2745,11 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
     }
     if (!deleteCurrentMedia && (NSInteger)index < _currentIndex)
         _currentIndex -= 1;
+    [self setNeedsMediaListSave];
 
     [[NSNotificationCenter defaultCenter] postNotificationName:VLCPlaybackServiceMediaListDidChange object:self];
-    [_delegate reloadPlayQueue];
+    if ([self.delegate respondsToSelector:@selector(reloadPlayQueue)])
+        [self.delegate reloadPlayQueue];
 
     if (deleteCurrentMedia && _mediaList.count == 1) {
         _currentIndex = 0;
@@ -2632,6 +2760,20 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
     }
 }
 
+- (void)setNeedsMediaListSave
+{
+#if !TARGET_OS_WATCH
+    if (_needsMediaListSave)
+        return;
+
+    _needsMediaListSave = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self->_needsMediaListSave = NO;
+        [self saveCurrentMediaList];
+    });
+#endif
+}
+
 #if !TARGET_OS_WATCH
 
 - (void)saveCurrentlyPlayingMediaIdentifier {
@@ -2639,7 +2781,17 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
     [[NSUserDefaults standardUserDefaults] setInteger:identifier forKey:kVLCLastPlayedMediaIdentifier];
 }
 
+- (NSURL *)savedMediaListURL
+{
+    NSString *fileName = [NSLocalizedString(@"LAST_PLAYED_MEDIALIST", nil) stringByAppendingPathExtension:@"m3u"];
+    NSURL *appSupportURL = [[NSFileManager defaultManager] URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+    return [appSupportURL URLByAppendingPathComponent:fileName];
+}
+
 - (void) saveCurrentMediaList {
+    if (_mediaList.count == 0)
+        return;
+
     NSString *appSupportDir = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) lastObject];
     if (![[NSFileManager defaultManager] fileExistsAtPath:appSupportDir isDirectory:NULL]) {
         NSError *error = nil;
@@ -2648,9 +2800,8 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
         }
     }
 
-    NSString *fileName = [NSLocalizedString(@"LAST_PLAYED_MEDIALIST", nil) stringByAppendingPathExtension:@"m3u"];
-    NSURL *appSupportURL = [[NSFileManager defaultManager] URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
-    NSURL *fileURL = [appSupportURL URLByAppendingPathComponent:fileName];
+    NSURL *fileURL = [self savedMediaListURL];
+    NSURL *appSupportURL = fileURL.URLByDeletingLastPathComponent;
     [[NSFileManager defaultManager] removeItemAtURL:fileURL error:nil];
 
     NSError *error = nil;
@@ -2693,7 +2844,7 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (self->_stopAfterCurrentItem) {
             self->_sessionWillRestart = NO;
-            [self stopPlayback];
+            [self _stopPlayback];
             return;
         }
 
@@ -2847,7 +2998,7 @@ static const NSInteger kVLCPreampLevelMinimum = -12;
 - (void)saveMediaForWidget
 {
     VLCMedia *currentMedia = self.currentlyPlayingMedia;
-    if (!currentMedia) {
+    if (!currentMedia || ![VLCAppCoordinator sharedInstance].mediaLibraryService.isPlaybackHistoryEnabled) {
         return;
     }
 

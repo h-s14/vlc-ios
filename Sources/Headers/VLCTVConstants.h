@@ -2,7 +2,7 @@
  * VLCTVConstants.h
  * VLC for iOS
  *****************************************************************************
- * Copyright (c) 2013-2023 VideoLAN. All rights reserved.
+ * Copyright (c) 2013-2026 VideoLAN. All rights reserved.
  * $Id$
  *
  * Authors: Felix Paul Kühne <fkuehne # videolan.org>
@@ -48,6 +48,8 @@
 #define kVLCSettingSubtitlesBoldFontDefaultValue @NO
 #define kVLCSettingSubtitlesFontColor @"quartztext-color"
 #define kVLCSettingSubtitlesFontColorDefaultValue @"16777215"
+#define kVLCSettingSubtitlesInBlackBars @"spu-fill"
+#define kVLCSettingSubtitlesInBlackBarsDefaultValue @YES
 #define kVLCSubtitlesCacheFolderName @"cached-subtitles"
 #define kVLCSettingTextEncoding @"subsdec-encoding"
 #define kVLCSettingTextEncodingDefaultValue @"Windows-1252"
@@ -74,6 +76,10 @@
 #define kVLCSettingShowThumbnailsDefaultValue @YES
 #define kVLCSettingShowArtworks @"ShowArtworks"
 #define kVLCSettingShowArtworksDefaultValue @YES
+#define kVLCSettingPlaybackHistory @"PlaybackHistory"
+#define kVLCSettingPlaybackHistoryDefaultValue @YES
+#define kVLCSettingShowTransferStatusBanner @"ShowTransferStatusBanner"
+#define kVLCSettingShowTransferStatusBannerDefaultValue @YES
 #define kVLCSettingBackupMediaLibrary @"BackupMediaLibrary"
 #define kVLCSettingBackupMediaLibraryDefaultValue @NO
 #define kVLCSettingDisableSubtitles @"kVLCSettingDisableSubtitles"

@@ -92,7 +92,6 @@ static CGFloat const kVLCBrowseSectionSpacing = 16.0;
 @interface VLCServerListViewController () <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout,
                                            VLCLocalServerDiscoveryControllerDelegate,
                                            VLCNetworkLoginViewControllerDelegate,
-                                           VLCBrowseSectionHeaderDelegate,
                                            VLCBrowseSharingCellDelegate,
                                            VLCArtworkTileDelegate>
 @end
@@ -294,7 +293,7 @@ static CGFloat const kVLCBrowseSectionSpacing = 16.0;
 - (NSString *)pillTitleForBrowserClass:(Class)browserClass
 {
     if (browserClass == [VLCLocalNetworkServiceBrowserUPnP class]) {
-        return NSLocalizedString(@"UPNP_SHORT", nil);
+        return @"UPnP";
     }
     if (browserClass == [VLCLocalNetworkServiceBrowserPlex class]) {
         return NSLocalizedString(@"PLEX_SHORT", nil);
@@ -336,7 +335,7 @@ static CGFloat const kVLCBrowseSectionSpacing = 16.0;
         return NSLocalizedString(@"WEBDAV_SHORT", nil);
     }
     if ([identifier isEqualToString:@"UPNP"]) {
-        return NSLocalizedString(@"UPNP_SHORT", nil);
+        return @"UPnP";
     }
 
     return identifier;
@@ -626,9 +625,7 @@ static CGFloat const kVLCBrowseSectionSpacing = 16.0;
     VLCBrowseSectionHeader *header = [collectionView dequeueReusableSupplementaryViewOfKind:kind
                                                                        withReuseIdentifier:VLCBrowseSectionHeader.reuseIdentifier
                                                                               forIndexPath:indexPath];
-    header.delegate = self;
-    [header configureWithTitle:[self titleForSection:(VLCBrowseSection)indexPath.section]
-                showsAddButton:indexPath.section == VLCBrowseSectionNetwork];
+    [header configureWithTitle:[self titleForSection:(VLCBrowseSection)indexPath.section]];
     return header;
 }
 
@@ -833,7 +830,9 @@ referenceSizeForHeaderInSection:(NSInteger)section
     id<VLCNetworkServerBrowser> browser = nil;
 
     if ([favorite.protocolIdentifier isEqualToString:VLCNetworkServerProtocolIdentifierUPnP]) {
-        browser = [VLCNetworkServerBrowserVLCMedia UPnPNetworkServerBrowserWithURL:favorite.url options:@{}];
+        VLCMedia *media = [VLCMedia mediaWithURL:favorite.url];
+        media.metaData.title = favorite.userVisibleName;
+        browser = [[VLCNetworkServerBrowserVLCMedia alloc] initWithMedia:media options:@{}];
     } else if (login) {
         browser = [VLCNetworkServerBrowserFactory browserForLogin:login];
     } else {
@@ -1051,11 +1050,6 @@ referenceSizeForHeaderInSection:(NSInteger)section
         [[VLCNetworkServerBrowserViewController alloc] initWithServerBrowser:browser
                                                         medialibraryService:_medialibraryService];
     [self pushViewController:controller];
-}
-
-- (void)sectionHeaderDidTriggerAction:(VLCBrowseSectionHeader *)header
-{
-    [self connectToServer];
 }
 
 - (void)connectToServer

@@ -21,7 +21,6 @@ extension Notification.Name {
 @objc(VLCBottomTabBarController)
 class BottomTabBarController: UITabBarController {
     // MARK: - Properties
-    private var bottomEditToolbarConstraints: [NSLayoutConstraint] = []
 
     open override var preferredStatusBarStyle: UIStatusBarStyle {
         return PresentationTheme.current.colors.statusBarStyle
@@ -52,6 +51,8 @@ class BottomTabBarController: UITabBarController {
     private var transferStatusBottomAnchorNeedsRefresh: Bool = false
     private var transferStatusBannerController: VLCTransferStatusBannerController!
 
+    private(set) var floatingActionButtonController: FloatingActionButtonController!
+
     #if os(iOS)
     override var viewControllers: [UIViewController]? {
         didSet {
@@ -66,10 +67,12 @@ class BottomTabBarController: UITabBarController {
         super.viewDidLoad()
 
         transferStatusBannerController = VLCTransferStatusBannerController(containerView: view, delegate: self)
+        floatingActionButtonController = FloatingActionButtonController(containerView: view,
+                                                                        transferStatusLayoutGuide: transferStatusBannerController.bannerLayoutGuide)
 
         #if os(iOS)
         if #available(iOS 26.0, *) {
-            tabBarMinimizeBehavior = .onScrollDown
+            tabBarMinimizeBehavior = .never
         }
         #endif
     }
@@ -91,6 +94,7 @@ class BottomTabBarController: UITabBarController {
     #if os(iOS)
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        PresentationTheme.traitCollectionDidChange(from: previousTraitCollection, to: traitCollection)
 
         guard #unavailable(iOS 26) else { return }
 
@@ -217,71 +221,6 @@ class BottomTabBarController: UITabBarController {
         NSLayoutConstraint.activate(legacyMiniPlayerConstraints)
         legacyMiniPlayerNeedsUpdatedConstraints = false
     }
-
-    // MARK: - Helpers
-
-    var editToolbarSetupHandler: (() -> Void)?
-
-    func ensureEditToolbarSetup() {
-        guard let handler = editToolbarSetupHandler else {
-            return
-        }
-        editToolbarSetupHandler = nil
-        handler()
-    }
-
-    var bottomEditToolbar: EditToolbar? {
-        return view.subviews.first { $0 is EditToolbar } as? EditToolbar
-    }
-
-    func editToolBar() -> EditToolbar? {
-#if os(iOS)
-        if isSidebarShown || usesVerticalBar {
-            return nil
-        }
-#endif
-
-        guard let toolbar = bottomEditToolbar, tabBar.isDescendant(of: view) else {
-            return nil
-        }
-
-        pinBottomEditToolbarToTabBar(toolbar)
-        return toolbar
-    }
-
-    private func pinBottomEditToolbarToTabBar(_ toolbar: EditToolbar) {
-        if !bottomEditToolbarConstraints.isEmpty,
-           bottomEditToolbarConstraints.allSatisfy({ $0.isActive }) {
-            return
-        }
-
-        NSLayoutConstraint.deactivate(bottomEditToolbarConstraints)
-        bottomEditToolbarConstraints = [
-            toolbar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            toolbar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            toolbar.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            toolbar.topAnchor.constraint(equalTo: tabBar.topAnchor),
-        ]
-        NSLayoutConstraint.activate(bottomEditToolbarConstraints)
-    }
-
-    func displayEditToolbar(with model: MediaLibraryBaseModel) {
-        guard let editToolbar = editToolBar() else {
-            return
-        }
-
-        view.bringSubviewToFront(editToolbar)
-        editToolbar.updateEditToolbar(for: model)
-        editToolbar.isHidden = false
-    }
-
-    func hideEditToolbar() {
-        guard let editToolbar = editToolBar() else {
-            return
-        }
-
-        editToolbar.isHidden = true
-    }
 }
 
 #if os(iOS)
@@ -307,15 +246,6 @@ extension UITabBarController {
         }
 
         return isSidebarAvailable && !sidebar.isHidden
-    }
-
-    var usesVerticalBar: Bool {
-        if #available(iOS 27.1, *),
-           traitCollection.responds(to: NSSelectorFromString("verticalBarEdge")) {
-            return (traitCollection.value(forKey: "verticalBarEdge") as? Int ?? 0) != 0
-        }
-
-        return false
     }
 }
 #endif

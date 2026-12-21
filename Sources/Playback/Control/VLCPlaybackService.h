@@ -29,6 +29,7 @@ extern NSString *const VLCPlaybackServiceShuffleModeUpdated;
 extern NSString *const VLCPlaybackServiceMediaListDidChange;
 extern NSString *const VLCPlaybackServiceMediaDurationDidChange;
 extern NSString *const VLCPlaybackServicePlaybackDidMoveOnToNextItem;
+extern NSString *const VLCPlaybackServicePlaybackDidStopFailed;
 extern NSString *const VLCPlaybackServiceSleepTimerDidChange;
 extern NSString *const VLCLastPlaylistPlayedMedia;
 
@@ -52,6 +53,8 @@ currentMediaHasTrackToChooseFrom:(BOOL)currentMediaHasTrackToChooseFrom
              forPlaybackService:(VLCPlaybackService *)playbackService;
 - (void)mediaPlayerBufferingChanged:(float)progress
                  forPlaybackService:(VLCPlaybackService *)playbackService;
+- (void)mediaPlayerTrackAdded:(VLCMediaTrackType)trackType
+           forPlaybackService:(VLCPlaybackService *)playbackService;
 - (void)prepareForMediaPlayback:(VLCPlaybackService *)playbackService;
 - (void)showStatusMessage:(NSString *)statusMessage;
 - (void)displayMetadataForPlaybackService:(VLCPlaybackService *)playbackService
@@ -178,7 +181,6 @@ NS_SWIFT_NAME(PlaybackService)
 - (void)syncVideoSubtitleState;
 - (void)selectTitleAtIndex:(NSInteger)index;
 - (void)selectChapterAtIndex:(NSInteger)index;
-- (void)setAudioPassthrough:(BOOL)shouldPass;
 - (void)switchAspectRatio:(BOOL)toggleFullScreen;
 - (void)setCurrentAspectRatio:(NSInteger)currentAspectRatio;
 
@@ -205,11 +207,13 @@ NS_SWIFT_NAME(PlaybackService)
 - (void)setPlayerDisplayController:(VLCPlayerDisplayController *)playerDisplayController;
 
 - (void)setNeedsMetadataUpdate;
+- (void)setNeedsMediaListSave;
 - (void)scheduleSleepTimerWithInterval:(NSTimeInterval)timeInterval;
 - (void)cancelSleepTimer;
 - (void)performNavigationAction:(VLCMediaPlaybackNavigationAction)action;
 - (void)playMediaList:(VLCMediaList *)mediaList firstIndex:(NSInteger)index subtitlesFilePath:(nullable NSString *)subsFilePath;
 - (void)playMediaList:(VLCMediaList *)mediaList firstIndex:(NSInteger)index subtitlesFilePath:(nullable NSString *)subsFilePath completion:(void (^ __nullable)(BOOL success))completion;
+- (void)addHTTPAuthToken:(NSString *)token forOrigin:(NSURL *)origin;
 - (void)addAudioToCurrentPlaybackFromURL:(NSURL *)audioURL;
 - (void)addSubtitlesToCurrentPlaybackFromURL:(NSURL *)subtitleURL;
 /// Applies the subtitle font size setting to the current playback.
@@ -239,10 +243,6 @@ NS_SWIFT_NAME(PlaybackService)
 - (void)renameCustomEqualizerProfileAtIndex:(NSUInteger)index toName:(NSString *)name;
 - (void)deleteCustomEqualizerProfileAtIndex:(NSUInteger)index;
 - (void)moveCustomEqualizerProfileAtIndex:(NSUInteger)index up:(BOOL)up;
-#endif
-
-#if !TARGET_OS_WATCH
-- (void)saveCurrentlyPlayingMediaIdentifier;
 #endif
 
 NS_ASSUME_NONNULL_END

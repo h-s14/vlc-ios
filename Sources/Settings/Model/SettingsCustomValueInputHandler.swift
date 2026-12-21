@@ -12,7 +12,6 @@
 import UIKit
 
 class SettingsCustomValueInputHandler {
-    static let animationDelay: TimeInterval = 0.7
     static let dismissDelay: TimeInterval = 0.3
 
     private let title: String
@@ -42,9 +41,6 @@ class SettingsCustomValueInputHandler {
         alert.addTextField { textField in
             textField.keyboardType = keyboardType
             textField.text = text
-#if !os(visionOS)
-            textField.inputAccessoryView = UIUtils.createToolbar()
-#endif
         }
 
         alert.addAction(UIAlertAction(title: NSLocalizedString("BUTTON_CANCEL", comment: ""),

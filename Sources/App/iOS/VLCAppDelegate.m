@@ -54,6 +54,7 @@
                                   kVLCSettingSubtitlesFontColor : kVLCSettingSubtitlesFontColorDefaultValue,
                                   kVLCSettingSubtitlesFontSize : kVLCSettingSubtitlesFontSizeDefaultValue,
                                   kVLCSettingSubtitlesBoldFont: kVLCSettingSubtitlesBoldFontDefaultValue,
+                                  kVLCSettingSubtitlesInBlackBars : kVLCSettingSubtitlesInBlackBarsDefaultValue,
                                   kVLCSettingDeinterlace : kVLCSettingDeinterlaceDefaultValue,
                                   kVLCSettingHardwareDecoding : kVLCSettingHardwareDecodingDefault,
                                   kVLCSettingNetworkCaching : kVLCSettingNetworkCachingDefaultValue,
@@ -82,12 +83,13 @@
                                   kVLCSettingPlaybackLockscreenSkip : @(NO),
                                   kVLCSettingPlaybackRemoteControlSkip : @(NO),
                                   kVLCSettingOpenAppForPlayback : kVLCSettingOpenAppForPlaybackDefaultValue,
-                                  kVLCAutomaticallyPlayNextItem : @(YES),
-                                  kVLCPlaylistPlayNextItem: @(YES),
+                                  kVLCPlayNextItemMode : @(VLCPlayNextItemModeAlways),
                                   kVLCSettingEnableMediaCellTextScrolling : @(NO),
                                   kVLCSettingShowThumbnails : kVLCSettingShowThumbnailsDefaultValue,
                                   kVLCSettingPlayVideoPreviews : kVLCSettingPlayVideoPreviewsDefaultValue,
                                   kVLCSettingShowArtworks : kVLCSettingShowArtworksDefaultValue,
+                                  kVLCSettingPlaybackHistory : kVLCSettingPlaybackHistoryDefaultValue,
+                                  kVLCSettingShowTransferStatusBanner : kVLCSettingShowTransferStatusBannerDefaultValue,
                                   kVLCSettingBackupMediaLibrary : kVLCSettingBackupMediaLibraryDefaultValue,
                                   kVLCSettingPodcastAutomaticDownloads : kVLCSettingPodcastAutomaticDownloadsDefaultValue,
                                   kVLCSettingPodcastEpisodesPerShow : kVLCSettingPodcastEpisodesPerShowDefaultValue,
@@ -112,6 +114,7 @@
                                   kVLCSettingPauseWhenShowingControls: @(NO),
                                   kVLCSettingAutomaticallySyncMediaLibrary : @(-1),
                                   kVLCAudioTabIndex: @(0),
+                                  kVLCPlaylistTabIndex: @(0),
     };
     [defaults registerDefaults:appDefaults];
     [VLCPlaybackService migrateToRelativePreampLevel];
@@ -166,7 +169,11 @@
 
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     [defaults setInteger:([defaults integerForKey:kVLCNumberOfLaunches] + 1) forKey:kVLCNumberOfLaunches];
-    [defaults setBool:[[VLCKeychainCoordinator passcodeService] hasSecret] forKey:kVLCSettingPasscodeOnKey];
+    VLCKeychainCoordinator *passcodeService = [VLCKeychainCoordinator passcodeService];
+    if (![defaults objectForKey:kVLCSettingPasscodeOnKey]) {
+        [passcodeService removeSecretAndReturnError:nil];
+    }
+    [defaults setBool:passcodeService.hasSecret forKey:kVLCSettingPasscodeOnKey];
 
     UIApplicationShortcutItem *shortcutItem = launchOptions[UIApplicationLaunchOptionsShortcutItemKey];
     if (shortcutItem) {
@@ -273,8 +280,6 @@
 
     VLCFavoriteService *fs = [[VLCAppCoordinator sharedInstance] favoriteService];
     [fs storeContentSynchronously];
-
-    [vps saveCurrentlyPlayingMediaIdentifier];
 }
 
 - (void)application:(UIApplication *)application performActionForShortcutItem:(UIApplicationShortcutItem *)shortcutItem completionHandler:(void (^)(BOOL))completionHandler

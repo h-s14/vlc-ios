@@ -1,104 +1,162 @@
 /*****************************************************************************
  * VLCRendererDiscovererManager.swift
  *
- * Copyright © 2018 VLC authors and VideoLAN
- * Copyright © 2018 Videolabs
+ * Copyright © 2018-2026 VLC authors and VideoLAN
+ * Copyright © 2018-2026 Videolabs
  *
  * Authors: Soomin Lee <bubu@mikan.io>
  *
  * Refer to the COPYING file of the official project for license.
  *****************************************************************************/
 
+import Network
+
+extension Notification.Name {
+    static let VLCRenderersDidChangeNotification = Notification.Name("VLCRenderersDidChangeNotification")
+}
+
 @objc protocol VLCRendererDiscovererManagerDelegate {
+    @objc optional func selectedRendererItem(_ item: VLCRendererItem?)
     @objc optional func removedCurrentRendererItem(_ item: VLCRendererItem)
-    @objc optional func addedRendererItem()
-    @objc optional func removedRendererItem()
 }
 
 class VLCRendererDiscovererManager: NSObject {
     // Array of RendererDiscoverers(Chromecast, UPnP, ...)
-    @objc var discoverers: [VLCRendererDiscoverer] = [VLCRendererDiscoverer]()
+    private var discoverers: [VLCRendererDiscoverer] = [VLCRendererDiscoverer]()
 
     @objc weak var delegate: VLCRendererDiscovererManagerDelegate?
 
-    @objc lazy var actionSheet: ActionSheet = {
-        let actionSheet = ActionSheet()
-        actionSheet.delegate = self
-        actionSheet.dataSource = self
-        actionSheet.modalPresentationStyle = .custom
-        actionSheet.setAction { [weak self] (item) in
-            if let rendererItem = item as? VLCRendererItem {
-                self?.setRendererItem(rendererItem: rendererItem)
-            }
-        }
-        return actionSheet
-    }()
+    private let rendererButtons = NSHashTable<UIButton>.weakObjects()
 
-    @objc var presentingViewController: UIViewController?
+    private var rendererItems = [VLCRendererItem]()
 
-    @objc var rendererButtons: [UIButton] = [UIButton]()
-
-    @objc init(presentingViewController: UIViewController?) {
-        self.presentingViewController = presentingViewController
-        super.init()
-    }
+    private let pathMonitor = NWPathMonitor()
+    private var localNetworkGateways: [NWEndpoint]?
 
     // Returns renderers of *all* discoverers
     @objc func getAllRenderers() -> [VLCRendererItem] {
-        return discoverers.flatMap { $0.renderers }
-    }
-
-    fileprivate func isDuplicateDiscoverer(with description: VLCRendererDiscovererDescription) -> Bool {
-        for discoverer in discoverers where discoverer.name == description.name {
-            return true
-        }
-        return false
+        return rendererItems
     }
 
     @objc func start() {
-        // Gather potential renderer discoverers
-        guard VLCRendererDiscoverer.list() != nil else {
-            print("VLCRendererDiscovererManager: Unable to retrieve list of VLCRendererDiscovererDescription")
+        guard pathMonitor.queue == nil else {
             return
         }
-        // FIXME: fix this hack
-        /*
-        for discovererDescription in tmpDiscoverersDescription where !isDuplicateDiscoverer(with: discovererDescription) {
+
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            self?.localNetworkPathChanged(path)
+        }
+        pathMonitor.start(queue: .main)
+    }
+
+    private func localNetworkPathChanged(_ path: NWPath) {
+        let usesLocalNetwork = path.status == .satisfied
+            && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
+        let gateways = usesLocalNetwork ? path.gateways : nil
+        guard gateways != localNetworkGateways else {
+            return
+        }
+
+        if localNetworkGateways != nil {
+            stopDiscoverers()
+        }
+        localNetworkGateways = gateways
+        if gateways != nil {
+            startDiscoverers()
+        }
+    }
+
+    private func startDiscoverers() {
+        // Gather potential renderer discoverers
+        guard let tmpDiscoverersDescription: [VLCRendererDiscovererDescription] = VLCRendererDiscoverer.list() else {
+            APLog("VLCRendererDiscovererManager: Unable to retrieve list of VLCRendererDiscovererDescription")
+            return
+        }
+
+        for discovererDescription in tmpDiscoverersDescription {
             guard let rendererDiscoverer = VLCRendererDiscoverer(name: discovererDescription.name) else {
-                print("VLCRendererDiscovererManager: Unable to instanciate renderer discoverer with name: \(discovererDescription.name)")
-                continue
-            }
-            guard rendererDiscoverer.start() else {
-                print("VLCRendererDiscovererManager: Unable to start renderer discoverer with name: \(rendererDiscoverer.name)")
+                APLog("VLCRendererDiscovererManager: Unable to instanciate renderer discoverer with name: \(discovererDescription.name)")
                 continue
             }
             rendererDiscoverer.delegate = self
+            guard rendererDiscoverer.start() else {
+                APLog("VLCRendererDiscovererManager: Unable to start renderer discoverer with name: \(rendererDiscoverer.name)")
+                continue
+            }
             discoverers.append(rendererDiscoverer)
-        }*/
+        }
     }
 
-    @objc func stop() {
+    private func stopDiscoverers() {
         for discoverer in discoverers {
             discoverer.stop()
         }
         discoverers.removeAll()
+        removeRendererItems(rendererItems)
     }
 
-    // MARK: VLCActionSheet
+    private func removeRendererItems(_ items: [VLCRendererItem]) {
+        rendererItems.removeAll { items.contains($0) }
+        let playbackController = PlaybackService.sharedInstance()
+        if let currentRenderer = playbackController.renderer, items.contains(currentRenderer) {
+            playbackController.renderer = nil
+            delegate?.removedCurrentRendererItem?(currentRenderer)
+            for button in rendererButtons.allObjects {
+                button.isSelected = false
+            }
+        }
+        if getAllRenderers().isEmpty {
+            for button in rendererButtons.allObjects {
+                UIView.animate(withDuration: 0.1) {
+                    button.isHidden = true
+                }
+            }
+        }
+        updateRendererButtons()
+        NotificationCenter.default.post(name: .VLCRenderersDidChangeNotification, object: self)
+    }
 
-    @objc fileprivate func displayActionSheet() {
-        guard let presentingViewController = presentingViewController else {
-            assertionFailure("VLCRendererDiscovererManager: Cannot display actionSheet, no viewController setted")
-            return
+    // MARK: Renderer menu
+
+    private func rendererMenu() -> UIMenu {
+        let renderers = UIDeferredMenuElement.uncached { [weak self] completion in
+            completion(self?.rendererActions() ?? [])
         }
-        // If only one renderer, choose it automatically
-        if getAllRenderers().count == 1, let rendererItem = getAllRenderers().first {
-            actionSheet.action?(rendererItem)
-        } else {
-            actionSheet.excludesWhiteTheme = presentingViewController is PlayerViewController
-            actionSheet.updateTheme()
-            presentingViewController.present(actionSheet, animated: false, completion: nil)
+        return UIMenu(title: NSLocalizedString("HEADER_TITLE_RENDERER", comment: ""), children: [renderers])
+    }
+
+    private func rendererActions() -> [UIMenuElement] {
+        let currentRenderer = PlaybackService.sharedInstance().renderer
+        return getAllRenderers().map { rendererItem in
+            let isCurrentRenderer = rendererItem == currentRenderer
+            return UIAction(title: rendererItem.name,
+                            image: UIImage(named: "renderer"),
+                            state: isCurrentRenderer ? .on : .off) { [weak self] _ in
+                self?.selectRenderer(rendererItem)
+            }
         }
+    }
+
+    private func updateRendererButtons() {
+        let showsMenu = getAllRenderers().count > 1
+        for button in rendererButtons.allObjects {
+            button.showsMenuAsPrimaryAction = showsMenu
+            button.contextMenuInteraction?.updateVisibleMenu { $0.replacingChildren(rendererActions()) }
+        }
+    }
+
+    @objc fileprivate func selectOnlyRenderer() {
+        let renderers = getAllRenderers()
+        if renderers.count == 1, let rendererItem = renderers.first {
+            selectRenderer(rendererItem)
+        }
+    }
+
+    private func selectRenderer(_ rendererItem: VLCRendererItem) {
+        //if we select the same renderer we want to disconnect
+        let oldRenderer = PlaybackService.sharedInstance().renderer
+        setRendererItem(rendererItem: rendererItem)
+        delegate?.selectedRendererItem?(oldRenderer == rendererItem ? nil : rendererItem)
     }
 
     fileprivate func setRendererItem(rendererItem: VLCRendererItem) {
@@ -112,21 +170,8 @@ class VLCRendererDiscovererManager: NSObject {
         }
 
         PlaybackService.sharedInstance().renderer = finalRendererItem
-        for button in rendererButtons {
+        for button in rendererButtons.allObjects {
             button.isSelected = isSelected
-        }
-    }
-
-    @objc func addSelectionHandler(_ selectionHandler: ((_ rendererItem: VLCRendererItem?) -> Void)?) {
-        actionSheet.setAction { [weak self] (item) in
-            if let rendererItem = item as? VLCRendererItem {
-                //if we select the same renderer we want to disconnect
-                let oldRenderer = PlaybackService.sharedInstance().renderer
-                self?.setRendererItem(rendererItem: rendererItem)
-                if let handler = selectionHandler {
-                    handler(oldRenderer == rendererItem ? nil : rendererItem)
-                }
-            }
         }
     }
 
@@ -140,10 +185,12 @@ class VLCRendererDiscovererManager: NSObject {
         button.tintColor = PresentationTheme.current.colors.orangeUI
         button.setImage(UIImage(named: "renderer"), for: .normal)
         button.setImage(UIImage(named: "rendererFull"), for: .selected)
-        button.addTarget(self, action: #selector(displayActionSheet), for: .touchUpInside)
+        button.menu = rendererMenu()
+        button.showsMenuAsPrimaryAction = getAllRenderers().count > 1
+        button.addTarget(self, action: #selector(selectOnlyRenderer), for: .touchUpInside)
         button.accessibilityLabel = NSLocalizedString("BUTTON_RENDERER", comment: "")
         button.accessibilityHint = NSLocalizedString("BUTTON_RENDERER_HINT", comment: "")
-        rendererButtons.append(button)
+        rendererButtons.add(button)
         return button
     }
 }
@@ -152,121 +199,27 @@ class VLCRendererDiscovererManager: NSObject {
 
 extension VLCRendererDiscovererManager: VLCRendererDiscovererDelegate {
     func rendererDiscovererItemAdded(_ rendererDiscoverer: VLCRendererDiscoverer, item: VLCRendererItem) {
-        for button in rendererButtons {
-            UIView.animate(withDuration: 0.1) {
-                button.isHidden = false
+        DispatchQueue.main.async {
+            guard self.discoverers.contains(rendererDiscoverer) else {
+                return
             }
+            self.rendererItems.append(item)
+            for button in self.rendererButtons.allObjects {
+                UIView.animate(withDuration: 0.1) {
+                    button.isHidden = false
+                }
+            }
+            self.updateRendererButtons()
+            NotificationCenter.default.post(name: .VLCRenderersDidChangeNotification, object: self)
         }
-
-        if actionSheet.viewIfLoaded?.window != nil {
-            actionSheet.collectionView.reloadData()
-            actionSheet.updateViewConstraints()
-        }
-        delegate?.addedRendererItem?()
     }
 
     func rendererDiscovererItemDeleted(_ rendererDiscoverer: VLCRendererDiscoverer, item: VLCRendererItem) {
-        let playbackController = PlaybackService.sharedInstance()
-        // Current renderer has been removed
-        if playbackController.renderer == item {
-            playbackController.renderer = nil
-            delegate?.removedCurrentRendererItem?(item)
-            // Reset buttons state
-            for button in rendererButtons {
-                button.isSelected = false
+        DispatchQueue.main.async {
+            guard self.discoverers.contains(rendererDiscoverer) else {
+                return
             }
+            self.removeRendererItems([item])
         }
-        if actionSheet.viewIfLoaded?.window != nil {
-            actionSheet.collectionView.reloadData()
-            actionSheet.updateViewConstraints()
-        }
-        // No more renderers to show
-        if getAllRenderers().isEmpty {
-            for button in rendererButtons {
-                UIView.animate(withDuration: 0.1) {
-                    button.isHidden = true
-                }
-            }
-            actionSheet.removeActionSheet()
-        }
-        delegate?.removedRendererItem?()
-    }
-
-    fileprivate func updateCollectionViewCellApparence(cell: ActionSheetCell, highlighted: Bool) {
-        let colors = actionSheet.themeColors
-        var image = UIImage(named: "renderer")
-        var textColor = colors.cellTextColor
-        var tintColor = colors.cellDetailTextColor
-
-        if highlighted {
-            image = UIImage(named: "rendererFull")
-            textColor = colors.orangeUI
-            tintColor = colors.orangeUI
-        }
-
-        cell.tintColor = tintColor
-        cell.icon.image = image
-        cell.name.textColor = textColor
-    }
-}
-
-// MARK: VLCActionSheetDelegate
-
-extension VLCRendererDiscovererManager: ActionSheetDelegate {
-    func headerViewTitle() -> String? {
-        return NSLocalizedString("HEADER_TITLE_RENDERER", comment: "")
-    }
-
-    func itemAtIndexPath(_ indexPath: IndexPath) -> Any? {
-        let renderers = getAllRenderers()
-        if indexPath.row < renderers.count {
-            return renderers[indexPath.row]
-        }
-        assertionFailure("VLCRendererDiscovererManager: VLCActionSheetDelegate: IndexPath out of range")
-        return nil
-    }
-
-    func actionSheet(collectionView: UICollectionView, didSelectItem item: Any, At indexPath: IndexPath) {
-        guard let renderer = item as? VLCRendererItem,
-            let cell = collectionView.cellForItem(at: indexPath) as? ActionSheetCell else {
-            assertionFailure("VLCRendererDiscovererManager: VLCActionSheetDelegate: Cell is not a VLCActionSheetCell")
-            return
-        }
-        let isCurrentlySelectedRenderer = renderer == PlaybackService.sharedInstance().renderer
-
-        if !isCurrentlySelectedRenderer {
-            collectionView.reloadData()
-        } else {
-            delegate?.removedCurrentRendererItem?(renderer)
-        }
-        updateCollectionViewCellApparence(cell: cell, highlighted: isCurrentlySelectedRenderer)
-    }
-}
-
-// MARK: VLCActionSheetDataSource
-
-extension VLCRendererDiscovererManager: ActionSheetDataSource {
-    func numberOfRows() -> Int {
-        return getAllRenderers().count
-    }
-
-    @discardableResult
-    func actionSheet(collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        guard let cell = collectionView.dequeueReusableCell(
-            withReuseIdentifier: ActionSheetCell.identifier, for: indexPath) as? ActionSheetCell else {
-            assertionFailure("VLCRendererDiscovererManager: VLCActionSheetDataSource: Unable to dequeue reusable cell")
-            return UICollectionViewCell()
-        }
-        cell.isMediaPlayerActionSheetCell = actionSheet.excludesWhiteTheme
-
-        let renderers = getAllRenderers()
-        if indexPath.row < renderers.count {
-            cell.name.text = renderers[indexPath.row].name
-            let isSelectedRenderer = renderers[indexPath.row] == PlaybackService.sharedInstance().renderer ? true : false
-            updateCollectionViewCellApparence(cell: cell, highlighted: isSelectedRenderer)
-        } else {
-            assertionFailure("VLCRendererDiscovererManager: VLCActionSheetDataSource: IndexPath out of range")
-        }
-        return cell
     }
 }

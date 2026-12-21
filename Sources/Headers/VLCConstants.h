@@ -24,8 +24,7 @@
 #define kVLCSettingAppThemeBlack @"blackTheme"
 #define kVLCOptimizeItemNamesForDisplay @"MLDecrapifyTitles"
 #define kVLCSettingAbout @"about"
-#define kVLCAutomaticallyPlayNextItem @"AutomaticallyPlayNextItem"
-#define kVLCPlaylistPlayNextItem @"PlaylistPlayNextItem"
+#define kVLCPlayNextItemMode @"PlayNextItemMode"
 #define kVLCLastPlayedPlaylist @"LastPlayedPlaylist"
 #define kVLCIsCurrentlyPlayingPlaylist @"isPlaylistCurrentlyPlaying"
 #define kVLCCurrentPlaylistMediasQueue @"currentPlaylistMediasQueue"
@@ -47,6 +46,8 @@
 #define kVLCSettingSubtitlesBoldFontDefaultValue @NO
 #define kVLCSettingSubtitlesFontColor @"quartztext-color"
 #define kVLCSettingSubtitlesFontColorDefaultValue @"16777215"
+#define kVLCSettingSubtitlesInBlackBars @"spu-fill"
+#define kVLCSettingSubtitlesInBlackBarsDefaultValue @YES
 #define kVLCSettingSubtitlesFilePath @"sub-file"
 #define kVLCSubtitlesCacheFolderName @"cached-subtitles"
 #define kVLCSettingDeinterlace @"deinterlace"
@@ -101,6 +102,10 @@
 #define kVLCSettingPlayVideoPreviewsDefaultValue @YES
 #define kVLCSettingShowArtworks @"ShowArtworks"
 #define kVLCSettingShowArtworksDefaultValue @YES
+#define kVLCSettingPlaybackHistory @"PlaybackHistory"
+#define kVLCSettingPlaybackHistoryDefaultValue @YES
+#define kVLCSettingShowTransferStatusBanner @"ShowTransferStatusBanner"
+#define kVLCSettingShowTransferStatusBannerDefaultValue @YES
 #define kVLCSettingsDisableGrouping @"MLDisableGrouping"
 #define kVLCkVLCSettingsDisableGroupingDefaultValue @NO
 #define kVLCSettingCastingAudioPassthrough @"sout-chromecast-audio-passthrough"
@@ -145,6 +150,7 @@
 #define kVLCAudioLibraryGridLayout @"kVLCAudioLibraryGridLayout"
 #define kVLCAudioLibraryHideFeatArtists @"kVLCAudioLibraryHideFeatArtists"
 #define kVLCAudioLibraryHideTrackNumbers @"kVLCAudioLibraryHideTrackNumbers"
+#define kVLCHistoryFilter @"kVLCHistoryFilter"
 #define kVLCVideoLibraryGridLayout @"kVLCVideoLibraryGridLayout"
 
 #define KVLCFolderViewLayout @"KVLCFolderViewLayout"
@@ -170,6 +176,7 @@
 #define kSupportedProtocolSchemes @"(rtsp|mms|mmsh|udp|rtp|rtmp|sftp|ftp|smb)$"
 
 #define kVLCDarwinNotificationNowPlayingInfoUpdate @"org.videolan.ios-app.nowPlayingInfoUpdate"
+#define kVLCDarwinNotificationShareExtensionDidImport @"org.videolan.ios-app.shareExtensionDidImport"
 
 #if TARGET_IPHONE_SIMULATOR
 #define WifiInterfaceName @"en1"
@@ -224,6 +231,7 @@
 #define kVLCPrefetchDistance 100
 
 #define kVLCAudioTabIndex @"kVLCAudioTabIndex"
+#define kVLCPlaylistTabIndex @"kVLCPlaylistTabIndex"
 
 #define kVLCMediaLibrarySyncID @"kVLCMediaLibrarySyncID"
 #define kVLCiPhoneMediaID @"kVLCiPhoneMediaID"

@@ -23,9 +23,17 @@
 
     VLCDownloadStatusBanner *_banner;
     NSLayoutConstraint *_bottomConstraint;
+    NSLayoutConstraint *_bannerTopConstraint;
     BOOL _hideScheduled;
+    BOOL _dismissed;
+    BOOL _enabled;
 }
 @end
+
+#if !TARGET_OS_TV
+@interface VLCTransferStatusBannerController () <UIContextMenuInteractionDelegate>
+@end
+#endif
 
 @implementation VLCTransferStatusBannerController
 
@@ -36,6 +44,18 @@
     if (self) {
         _containerView = containerView;
         _delegate = delegate;
+        _enabled = [[NSUserDefaults standardUserDefaults] boolForKey:kVLCSettingShowTransferStatusBanner];
+
+        _bannerLayoutGuide = [[UILayoutGuide alloc] init];
+        [containerView addLayoutGuide:_bannerLayoutGuide];
+        NSLayoutConstraint *collapsedConstraint = [_bannerLayoutGuide.topAnchor constraintEqualToAnchor:containerView.bottomAnchor];
+        collapsedConstraint.priority = UILayoutPriorityDefaultLow;
+        [NSLayoutConstraint activateConstraints:@[
+            [_bannerLayoutGuide.leadingAnchor constraintEqualToAnchor:containerView.leadingAnchor],
+            [_bannerLayoutGuide.trailingAnchor constraintEqualToAnchor:containerView.trailingAnchor],
+            [_bannerLayoutGuide.bottomAnchor constraintEqualToAnchor:containerView.bottomAnchor],
+            collapsedConstraint,
+        ]];
 
         NSNotificationCenter *notificationCenter = [NSNotificationCenter defaultCenter];
         [notificationCenter addObserver:self
@@ -46,8 +66,22 @@
                                selector:@selector(themeDidChange:)
                                    name:kVLCThemeDidChangeNotification
                                  object:nil];
+        [notificationCenter addObserver:self
+                               selector:@selector(userDefaultsDidChange:)
+                                   name:NSUserDefaultsDidChangeNotification
+                                 object:nil];
     }
     return self;
+}
+
+- (void)userDefaultsDidChange:(NSNotification *)notification
+{
+    BOOL enabled = [[NSUserDefaults standardUserDefaults] boolForKey:kVLCSettingShowTransferStatusBanner];
+    if (enabled == _enabled) {
+        return;
+    }
+    _enabled = enabled;
+    [self _updateBanner];
 }
 
 - (void)transferStateDidChange:(NSNotification *)notification
@@ -67,7 +101,15 @@
     NSUInteger totalCount = items.count;
 
     if (totalCount == 0) {
+        _dismissed = NO;
         [self _scheduleHide];
+        return;
+    }
+    if (_dismissed) {
+        return;
+    }
+    if (!_enabled) {
+        [self _hideBanner];
         return;
     }
     _hideScheduled = NO;
@@ -117,23 +159,38 @@
             [self _updateBanner];
             return;
         }
-        VLCDownloadStatusBanner *banner = self->_banner;
-        if (!banner) {
-            return;
-        }
-        [UIView animateWithDuration:0.25 animations:^{
-            banner.alpha = 0.0;
-        } completion:^(BOOL finished) {
-            if (banner.alpha == 0.0) {
-                [banner removeFromSuperview];
-                if (self->_banner == banner) {
-                    self->_banner = nil;
-                    self->_bottomConstraint = nil;
-                }
-            }
-            self->_hideScheduled = NO;
-        }];
+        [self _hideBanner];
     });
+}
+
+- (void)_dismissBanner
+{
+    _dismissed = YES;
+    _hideScheduled = NO;
+    [self _hideBanner];
+}
+
+- (void)_hideBanner
+{
+    VLCDownloadStatusBanner *banner = _banner;
+    if (!banner) {
+        return;
+    }
+    [UIView animateWithDuration:0.25 animations:^{
+        banner.alpha = 0.0;
+        self->_bannerTopConstraint.active = NO;
+        [self->_containerView layoutIfNeeded];
+    } completion:^(BOOL finished) {
+        if (banner.alpha == 0.0) {
+            [banner removeFromSuperview];
+            if (self->_banner == banner) {
+                self->_banner = nil;
+                self->_bottomConstraint = nil;
+                self->_bannerTopConstraint = nil;
+            }
+        }
+        self->_hideScheduled = NO;
+    }];
 }
 
 - (void)_ensureBannerInstalled
@@ -148,15 +205,31 @@
     if (!_banner) {
         VLCDownloadStatusBanner *banner = [[VLCDownloadStatusBanner alloc] init];
         banner.alpha = 0.0;
+        __weak typeof(self) weakSelf = self;
         if ([_delegate respondsToSelector:@selector(transferStatusBannerWasTapped:)]) {
-            __weak typeof(self) weakSelf = self;
             banner.onTap = ^{
                 typeof(self) strongSelf = weakSelf;
+                if (!strongSelf) {
+                    return;
+                }
                 [strongSelf->_delegate transferStatusBannerWasTapped:strongSelf];
             };
+#if !TARGET_OS_TV
+            [banner addInteraction:[[UIContextMenuInteraction alloc] initWithDelegate:self]];
+            banner.accessibilityCustomActions = [banner.accessibilityCustomActions arrayByAddingObject:
+                [[UIAccessibilityCustomAction alloc] initWithName:NSLocalizedString(@"TRANSFER_BANNER_DONT_SHOW_AGAIN", nil)
+                                                    actionHandler:^BOOL(UIAccessibilityCustomAction *action) {
+                    [[NSUserDefaults standardUserDefaults] setBool:NO forKey:kVLCSettingShowTransferStatusBanner];
+                    UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, nil);
+                    return YES;
+                }]];
+#endif
         } else {
             banner.userInteractionEnabled = NO;
         }
+        banner.onDismiss = ^{
+            [weakSelf _dismissBanner];
+        };
         _banner = banner;
     }
     [container addSubview:_banner];
@@ -184,9 +257,13 @@
     [self refreshBottomAnchor];
     [container layoutIfNeeded];
 
+    _bannerTopConstraint = [_bannerLayoutGuide.topAnchor constraintEqualToAnchor:_banner.topAnchor];
+    _bannerTopConstraint.active = YES;
+
     VLCDownloadStatusBanner *banner = _banner;
     [UIView animateWithDuration:0.2 animations:^{
         banner.alpha = 1.0;
+        [container layoutIfNeeded];
     }];
 }
 
@@ -216,5 +293,29 @@
     }
     return guide ?: container.safeAreaLayoutGuide;
 }
+
+#if !TARGET_OS_TV
+- (UIContextMenuConfiguration *)contextMenuInteraction:(UIContextMenuInteraction *)interaction
+                        configurationForMenuAtLocation:(CGPoint)location
+{
+    return [UIContextMenuConfiguration configurationWithIdentifier:nil
+                                                   previewProvider:nil
+                                                    actionProvider:^UIMenu *(NSArray<UIMenuElement *> *suggestedActions) {
+        UIAction *showTransfers = [UIAction actionWithTitle:NSLocalizedString(@"SHOW_TRANSFERS", nil)
+                                                      image:nil
+                                                 identifier:nil
+                                                    handler:^(UIAction *action) {
+            [self->_delegate transferStatusBannerWasTapped:self];
+        }];
+        UIAction *dontShowAgain = [UIAction actionWithTitle:NSLocalizedString(@"TRANSFER_BANNER_DONT_SHOW_AGAIN", nil)
+                                                      image:nil
+                                                 identifier:nil
+                                                    handler:^(UIAction *action) {
+            [[NSUserDefaults standardUserDefaults] setBool:NO forKey:kVLCSettingShowTransferStatusBanner];
+        }];
+        return [UIMenu menuWithChildren:@[showTransfers, dontShowAgain]];
+    }];
+}
+#endif
 
 @end

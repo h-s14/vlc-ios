@@ -2,7 +2,7 @@
  * SettingsCell.swift
  * VLC for iOS
  *****************************************************************************
- * Copyright (c) 2020 VideoLAN. All rights reserved.
+ * Copyright (c) 2020-2026 VideoLAN. All rights reserved.
  *
  * Authors: Swapnanil Dhol <swapnanildhol # gmail.com>
  *
@@ -12,6 +12,8 @@
 import UIKit
 
 protocol SettingsCellDelegate: AnyObject {
+    func settingsCellShouldChangeSwitchState(cell: SettingsCell, preferenceKey: String, isOn: Bool) -> Bool
+
     /// Implementations should only perform side effects on
     /// specific preferences; updating the preference itself
     /// is handled by the cell.
@@ -30,6 +32,8 @@ class SettingsCell: UITableViewCell {
         static let marginBottom: CGFloat = 10
         static let marginLeading: CGFloat = 20
         static let marginTrailing: CGFloat = 70
+        static let spacing: CGFloat = 8
+        static let menuButtonMaxWidthRatio: CGFloat = 0.5
         static let disabledAlpha: CGFloat = 0.3
     }
 
@@ -63,6 +67,8 @@ class SettingsCell: UITableViewCell {
         infoButton.addTarget(self, action: #selector(infoTapped), for: .touchDown)
         return infoButton
     }()
+
+    lazy var menuButton: UIButton = Self.makeMenuButton()
 
     let activityIndicator: UIActivityIndicatorView = {
         let activityIndicator = UIActivityIndicatorView()
@@ -114,11 +120,46 @@ class SettingsCell: UITableViewCell {
         return constraint
     }()
 
+    private lazy var stackViewToMenuButtonConstraint = stackView.trailingAnchor.constraint(
+        equalTo: menuButton.leadingAnchor, constant: -Constants.spacing)
+
+    private lazy var stackViewToInfoButtonConstraint = stackView.trailingAnchor.constraint(
+        equalTo: infoButton.leadingAnchor, constant: -Constants.spacing)
+
+    private static func makeMenuButton() -> UIButton {
+        var configuration = UIButton.Configuration.plain()
+        if #available(iOS 16.0, *) {
+            configuration.indicator = .popup
+        }
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: Constants.marginTop, leading: 0,
+                                                              bottom: Constants.marginBottom, trailing: 0)
+        configuration.titleLineBreakMode = .byTruncatingTail
+        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var attributes = attributes
+            attributes.font = Constants.mainLabelFont
+            return attributes
+        }
+        let button = UIButton(configuration: configuration)
+        button.showsMenuAsPrimaryAction = true
+        button.translatesAutoresizingMaskIntoConstraints = false
+        return button
+    }
+
     static func height(for settingsItem: SettingsItem, width: CGFloat) -> CGFloat {
-        let w = max(width - (Constants.marginLeading + Constants.marginTrailing), 1)
+        var trailingWidth = Constants.marginTrailing
+        var subtitle = settingsItem.subtitle
+        if case let .showMenu(_, _, hasInfo) = settingsItem.action {
+            measurementMenuButton.configuration?.title = subtitle
+            let menuButtonWidth = min(measurementMenuButton.intrinsicContentSize.width,
+                                      width * Constants.menuButtonMaxWidthRatio)
+            trailingWidth = Constants.marginLeading + menuButtonWidth + Constants.spacing
+                + (hasInfo ? infoButtonWidth + Constants.spacing : 0)
+            subtitle = nil
+        }
+        let w = max(width - (Constants.marginLeading + trailingWidth), 1)
 
         measurementTitleLabel.text = settingsItem.title
-        measurementSubitleLabel.text = settingsItem.subtitle
+        measurementSubitleLabel.text = subtitle
 
         let rect = CGRect(origin: .zero, size: CGSize(width: w, height: .greatestFiniteMagnitude))
 
@@ -148,6 +189,10 @@ class SettingsCell: UITableViewCell {
         return label
     }()
 
+    private static let measurementMenuButton = makeMenuButton()
+
+    private static let infoButtonWidth = UIButton(type: .infoLight).intrinsicContentSize.width
+
     var settingsItem: SettingsItem? {
         willSet {
             toggleObserver = nil
@@ -166,6 +211,7 @@ class SettingsCell: UITableViewCell {
 
             subtitleLabel.text = settingsItem.subtitle
             subtitleLabel.isHidden = settingsItem.subtitle?.isEmpty ?? true
+            menuButton.isHidden = true
             accessibilityIdentifier = nil
 
             switch settingsItem.action {
@@ -191,13 +237,16 @@ class SettingsCell: UITableViewCell {
                 }
                 toggleObserver = (toggle, obs)
 
-            case let .showActionSheet(_, _, hasInfo):
+            case let .showMenu(_, _, hasInfo):
                 switchControl.isHidden = true
                 infoButton.isHidden = !hasInfo
                 activityIndicator.isHidden = true
+                subtitleLabel.isHidden = true
+                menuButton.isHidden = false
+                menuButton.configuration?.title = settingsItem.subtitle
                 accessoryView = .none
-                accessoryType = .disclosureIndicator
-                selectionStyle = .default
+                accessoryType = .none
+                selectionStyle = .none
 
             case .openPrivacySettings:
                 switchControl.isHidden = true
@@ -239,7 +288,9 @@ class SettingsCell: UITableViewCell {
             }
 
             stackViewToSwitchConstraint.isActive = !switchControl.isHidden
-            stackViewTrailingConstraint.isActive = switchControl.isHidden
+            stackViewToMenuButtonConstraint.isActive = !menuButton.isHidden && infoButton.isHidden
+            stackViewToInfoButtonConstraint.isActive = !menuButton.isHidden && !infoButton.isHidden
+            stackViewTrailingConstraint.isActive = switchControl.isHidden && menuButton.isHidden
 
             if !activityIndicator.isHidden {
                 activityIndicator.startAnimating()
@@ -249,9 +300,11 @@ class SettingsCell: UITableViewCell {
 
             if settingsItem.isEnabled {
                 switchControl.isEnabled = true
+                menuButton.isEnabled = true
                 contentView.alpha = 1
             } else {
                 switchControl.isEnabled = false
+                menuButton.isEnabled = false
                 contentView.alpha = Constants.disabledAlpha
             }
 
@@ -310,11 +363,21 @@ class SettingsCell: UITableViewCell {
             activityIndicator.centerYAnchor.constraint(equalTo: stackView.centerYAnchor),
         ])
 
+        contentView.addSubview(menuButton)
+        menuButton.setContentCompressionResistancePriority(.defaultHigh + 1, for: .horizontal)
+        NSLayoutConstraint.activate([
+            menuButton.centerYAnchor.constraint(equalTo: stackView.centerYAnchor),
+            menuButton.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -Constants.marginLeading),
+            menuButton.widthAnchor.constraint(lessThanOrEqualTo: contentView.widthAnchor,
+                                              multiplier: Constants.menuButtonMaxWidthRatio),
+        ])
+        menuButton.isHidden = true
+
         contentView.addSubview(infoButton)
         infoButton.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             infoButton.centerYAnchor.constraint(equalTo: stackView.centerYAnchor),
-            infoButton.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -40),
+            infoButton.trailingAnchor.constraint(equalTo: menuButton.leadingAnchor, constant: -Constants.spacing),
         ])
         infoButton.isHidden = true
     }
@@ -325,6 +388,7 @@ class SettingsCell: UITableViewCell {
         selectedBackgroundView?.backgroundColor = colors.mediaCategorySeparatorColor
         mainLabel.textColor = colors.cellTextColor
         subtitleLabel.textColor = colors.cellDetailTextColor
+        menuButton.configuration?.baseForegroundColor = colors.cellDetailTextColor
         activityIndicator.color = colors.cellDetailTextColor
     }
 
@@ -333,6 +397,11 @@ class SettingsCell: UITableViewCell {
 
         switch settingsItem.action {
         case let .toggle(toggle):
+            guard delegate?.settingsCellShouldChangeSwitchState(cell: self, preferenceKey: toggle.preferenceKey,
+                                                                isOn: sender.isOn) ?? true else {
+                sender.setOn(!sender.isOn, animated: true)
+                return
+            }
             toggle.set(isOn: sender.isOn)
             delegate?.settingsCellDidChangeSwitchState(cell: self, preferenceKey: toggle.preferenceKey, isOn: sender.isOn)
 
@@ -346,11 +415,11 @@ class SettingsCell: UITableViewCell {
         guard let settingsItem = settingsItem else { return }
 
         switch settingsItem.action {
-        case let .showActionSheet(_, preferenceKey, _):
+        case let .showMenu(_, preferenceKey, _):
             delegate?.settingsCellInfoButtonPressed(cell: self, preferenceKey: preferenceKey)
 
         default:
-            // should never get here; only action sheets have info buttons
+            // should never get here; only menus have info buttons
             break
         }
     }

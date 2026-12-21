@@ -64,12 +64,9 @@ static CGFloat const kVLCOnAirRailSpacing = 12.0;
     if (self) {
         self.title = NSLocalizedString(@"ONAIR", nil);
 
-        UIImage *tabImage = [UIImage systemImageNamed:@"dot.radiowaves.right"];
-        UIImage *greyTabImage = [tabImage imageWithTintColor:PresentationTheme.current.colors.tabBarIconColor
-                                               renderingMode:UIImageRenderingModeAlwaysOriginal];
         self.tabBarItem = [[UITabBarItem alloc] initWithTitle:NSLocalizedString(@"ONAIR", nil)
-                                                        image:greyTabImage
-                                                selectedImage:tabImage];
+                                                        image:[UIImage imageNamed:@"OnAir"]
+                                                selectedImage:[UIImage imageNamed:@"OnAir"]];
         self.tabBarItem.accessibilityIdentifier = VLCAccessibilityIdentifier.onAir;
 
         _radioFavorites = @[];
@@ -234,7 +231,6 @@ static CGFloat const kVLCOnAirRailSpacing = 12.0;
         [sections addObject:@(VLCOnAirSectionRadioRecent)];
     }
     [sections addObject:@(VLCOnAirSectionPodcasts)];
-    [sections addObject:@(VLCOnAirSectionTV)];
 
     _visibleSections = sections;
 }
@@ -303,7 +299,7 @@ static CGFloat const kVLCOnAirRailSpacing = 12.0;
     _resumeStream = nil;
     _resumeEpisode = nil;
 
-    if (_resumeSuppressed) {
+    if (_resumeSuppressed || ![[VLCAppCoordinator sharedInstance] mediaLibraryService].isPlaybackHistoryEnabled) {
         return;
     }
 
@@ -376,7 +372,7 @@ static CGFloat const kVLCOnAirRailSpacing = 12.0;
     subtitleLabel.font = [UIFont systemFontOfSize:15.0];
     subtitleLabel.numberOfLines = 0;
     subtitleLabel.textColor = themeColors.cellDetailTextColor;
-    subtitleLabel.text = NSLocalizedString(@"ONAIR_ZERO_SUBTITLE", nil);
+    subtitleLabel.text = NSLocalizedString(@"ONAIR_ZERO_SUBTITLE_TWO", nil);
     [header addSubview:subtitleLabel];
 
     [NSLayoutConstraint activateConstraints:@[

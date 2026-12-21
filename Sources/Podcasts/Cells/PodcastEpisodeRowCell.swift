@@ -34,7 +34,7 @@ class PodcastEpisodeRowCell: UITableViewCell {
     private static let artworkRadius: CGFloat = 9
     private static let artworkTextGap: CGFloat = 12
     private static let textLineGap: CGFloat = 3
-    private static let statusIndicatorSize: CGFloat = 8
+    private static let statusIndicatorSize: CGFloat = 6
     private static let statusIndicatorGap: CGFloat = 6
     private static let playButtonSize: CGFloat = 44
     private static let downloadButtonWidth: CGFloat = 44
@@ -244,8 +244,9 @@ class PodcastEpisodeRowCell: UITableViewCell {
                               artworkURL: episode.artworkURL ?? showArtworkURL,
                               cornerRadius: PodcastEpisodeRowCell.artworkRadius)
 
-        isUnplayed = inLibrary && episode.isUnplayed
-        let isPlayed = inLibrary && episode.isPlayed
+        let showsPlaybackState = inLibrary && VLCAppCoordinator.sharedInstance().mediaLibraryService.isPlaybackHistoryEnabled
+        isUnplayed = showsPlaybackState && episode.isUnplayed
+        let isPlayed = showsPlaybackState && episode.isPlayed
         let indicatorImage = isUnplayed ? PodcastEpisodeRowCell.unplayedImage
             : (isPlayed ? PodcastEpisodeRowCell.playedImage : nil)
         statusIndicatorView.image = indicatorImage
