@@ -940,6 +940,8 @@
 "MEDIALIBRARY_CORRUPTION_SEND" = "Send Report";
 "MEDIALIBRARY_CORRUPTION_DISMISS" = "Don't Send";
 "MEDIALIBRARY_CORRUPTION_EMAIL_TITLE" = "Damaged media library database";
+"UNREADABLE_FILES_TITLE" = "Damaged File Skipped";
+"UNREADABLE_FILES_MESSAGE" = "The app closed unexpectedly while reading %@, so it was moved to the “%@” folder and will be skipped. You can delete it in the Files app.";
 
 // MARK: - VLCPlayerDisplayController
 "APPENDED_TO_QUEUE_STATUS_MESSAGE" = "Appended to queue";

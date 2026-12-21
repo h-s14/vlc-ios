@@ -227,6 +227,13 @@ class MediaLibraryService: NSObject {
     private let medialibraryLogLock = NSLock()
     private var medialibraryLog: [String] = []
 
+    /// the file each parser service is working on, relative to the media folder, see moveAsideFilesFromCrashedParse(in:)
+    private let parsingTasksLock = NSLock()
+    private var parsingTasks: [String: String] = [:]
+    private var isTrackingParsingTasks = true
+    private var unreadableFolderPendingBan: String?
+    private var unreadableFileNames: [String] = []
+
     private let mediaLibrarySetupLock = NSLock()
     private var didSetupMediaLibrary = false
     private lazy var privateMediaLib = VLCMediaLibrary()
@@ -288,6 +295,8 @@ class MediaLibraryService: NSObject {
             #if !os(watchOS)
             NotificationCenter.default.addObserver(self, selector: #selector(handleWillEnterForegroundNotification),
                                                    name: UIApplication.willEnterForegroundNotification, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(handleDidEnterBackgroundNotification),
+                                                   name: UIApplication.didEnterBackgroundNotification, object: nil)
             #endif
 
             #if os(iOS)
@@ -438,6 +447,11 @@ private extension MediaLibraryService {
             try? fileManager.removeItem(atPath: "\(path)/\(NSLocalizedString("MEDIALIBRARY_ADDING_PLACEHOLDER", comment: ""))")
         }
 
+        if let unreadableFolder = unreadableFolderPendingBan {
+            privateMediaLib.banFolder(withPath: unreadableFolder)
+            unreadableFolderPendingBan = nil
+        }
+
         let entryPoint = "file://" + path + "/"
         let isIndexed = privateMediaLib.isIndexed(entryPoint)
         privateMediaLib.reload()
@@ -501,6 +515,7 @@ private extension MediaLibraryService {
         }
 #endif
         if mlServiceType == .mediaLibrary {
+            moveAsideFilesFromCrashedParse(in: mediaPath)
             setupMediaDiscovery(at: mediaPath)
         }
 
@@ -517,6 +532,10 @@ private extension MediaLibraryService {
         let medialibraryStatus = privateMediaLib.setupMediaLibrary(databasePath: databasePath,
                                                                medialibraryPath: medialibraryPath,
                                                                cachePath: mediaCachePath)
+        if mlServiceType == .mediaLibrary {
+            // the parser logs its tasks at the debug level only, and setting it before the setup has no effect
+            privateMediaLib.setVerbosity(.debug)
+        }
 
         privateMediaLib.delegate = self
 #if !os(watchOS)
@@ -882,7 +901,13 @@ extension MediaLibraryService {
 // MARK: - Application notifications
 
 @objc private extension MediaLibraryService {
+    @objc private func handleDidEnterBackgroundNotification() {
+        setTracksParsingTasks(false)
+    }
+
     @objc private func handleWillEnterForegroundNotification() {
+        setTracksParsingTasks(true)
+
         guard let documentPath = NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true).first else {
             assertionFailure("MediaLibraryService: handleWillEnterForegroundNotification: Failed to retrieve documentPath")
             return
@@ -1326,6 +1351,15 @@ extension MediaLibraryService {
 
 extension MediaLibraryService: VLCMLLoggerDelegate {
     func medialibraryDidLogMessage(_ message: String, level: VLCMLLogLevel) {
+        if mlServiceType == .mediaLibrary {
+            trackParsingTask(in: message)
+        }
+
+        // the verbosity is only lowered to see the parser tasks, keep the debug messages out of the logs
+        guard level.rawValue >= VLCMLLogLevel.info.rawValue else {
+            return
+        }
+
         APLog("medialibrary: \(message)")
 
         medialibraryLogLock.lock()
@@ -1504,4 +1538,151 @@ extension MediaLibraryService: VLCMediaParserDelegate {
             completion?(playbackService.playerIsSetup)
         }
     }
+}
+
+// MARK: - Skipping files that crash the parser
+
+/// libvlc can crash outright on a damaged file while the media library parses it. The parser resumes that file on every
+/// launch, so the app would never start again. The parser logs each task it starts and finishes, so the files it is
+/// working on are kept in a file that outlives a crash, and the next launch moves them to a folder that is not scanned.
+extension MediaLibraryService {
+    private static let unreadableFolderName = "Unreadable Files"
+
+    private static var parsingTasksFilePath: String? {
+        guard let libraryPath = NSSearchPathForDirectoriesInDomains(.libraryDirectory, .userDomainMask, true).first else {
+            return nil
+        }
+        return libraryPath + "/MediaLibrary/ParsingTasks.txt"
+    }
+
+    /// Called with every media library log message, on the parser threads. Each parser service runs one task at a time.
+    func trackParsingTask(in message: String) {
+        let doneRange = message.range(of: "Done executing ")
+        guard let startRange = doneRange ?? message.range(of: "Executing "),
+              let taskRange = message.range(of: " task on ", range: startRange.upperBound..<message.endIndex) else {
+            return
+        }
+
+        let service = String(message[startRange.upperBound..<taskRange.lowerBound])
+        var relativePath: String?
+        if doneRange == nil {
+            // the app container moves between launches, so keep the path within the media folder
+            let mediaFolder = URL(fileURLWithPath: currentMediaPath).resolvingSymlinksInPath().path + "/"
+            guard let file = URL(string: String(message[taskRange.upperBound...]))?.resolvingSymlinksInPath(),
+                  file.isFileURL, file.path.hasPrefix(mediaFolder) else {
+                return
+            }
+            relativePath = String(file.path.dropFirst(mediaFolder.count))
+        }
+
+        parsingTasksLock.lock()
+        defer { parsingTasksLock.unlock() }
+        parsingTasks[service] = relativePath
+        writeParsingTasks()
+    }
+
+    /// Being killed in the background is no crash, so the tasks are only kept while the app is in the foreground. A
+    /// file that crashes the parser does it again on the next launch, in the foreground.
+    func setTracksParsingTasks(_ tracks: Bool) {
+        parsingTasksLock.lock()
+        defer { parsingTasksLock.unlock() }
+        isTrackingParsingTasks = tracks
+        // the app also enters the foreground on launch, before the tasks of a crashed launch are read, so an empty
+        // list must not replace them then
+        if !tracks || !parsingTasks.isEmpty {
+            writeParsingTasks()
+        }
+    }
+
+    /// The caller holds parsingTasksLock.
+    private func writeParsingTasks() {
+        guard let path = MediaLibraryService.parsingTasksFilePath else {
+            return
+        }
+
+        if !isTrackingParsingTasks || parsingTasks.isEmpty {
+            try? FileManager.default.removeItem(atPath: path)
+        } else {
+            try? parsingTasks.values.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+        }
+    }
+
+    /// Runs before the media library starts, as its parser resumes the unfinished tasks right away.
+    func moveAsideFilesFromCrashedParse(in mediaPath: String) {
+        guard let path = MediaLibraryService.parsingTasksFilePath,
+              let tasks = try? String(contentsOfFile: path, encoding: .utf8) else {
+            return
+        }
+        try? FileManager.default.removeItem(atPath: path)
+
+        let fileManager = FileManager.default
+        let mediaFolder = URL(fileURLWithPath: mediaPath).resolvingSymlinksInPath()
+        let unreadableFolder = mediaFolder.appendingPathComponent(MediaLibraryService.unreadableFolderName,
+                                                                  isDirectory: true)
+
+        for relativePath in tasks.split(separator: "\n") {
+            let file = mediaFolder.appendingPathComponent(String(relativePath)).standardizedFileURL
+            guard file.path.hasPrefix(mediaFolder.path + "/"),
+                  !file.path.hasPrefix(unreadableFolder.path + "/"),
+                  fileManager.fileExists(atPath: file.path) else {
+                continue
+            }
+
+            var destination = unreadableFolder.appendingPathComponent(file.lastPathComponent)
+            var copyNumber = 2
+            while fileManager.fileExists(atPath: destination.path) {
+                let name = file.deletingPathExtension().lastPathComponent + " \(copyNumber)"
+                destination = unreadableFolder.appendingPathComponent(name).appendingPathExtension(file.pathExtension)
+                copyNumber += 1
+            }
+
+            do {
+                try fileManager.createDirectory(at: unreadableFolder, withIntermediateDirectories: true)
+                try fileManager.moveItem(at: file, to: destination)
+                unreadableFileNames.append(file.lastPathComponent)
+                APLog("MediaLibraryService: Moved \(file.lastPathComponent) aside, the media library crashed on it")
+            } catch {
+                APLog("MediaLibraryService: Failed to move \(file.lastPathComponent) aside: \(error.localizedDescription)")
+            }
+        }
+
+        guard !unreadableFileNames.isEmpty else {
+            return
+        }
+
+        unreadableFolderPendingBan = unreadableFolder.absoluteString
+#if os(iOS)
+        DispatchQueue.main.async {
+            self.presentUnreadableFilesAlert()
+        }
+#endif
+    }
+
+#if os(iOS)
+    @objc private func presentUnreadableFilesAlert() {
+        NotificationCenter.default.removeObserver(self, name: UIApplication.didBecomeActiveNotification, object: nil)
+
+        // an alert presented while the app is still launching gets dropped
+        guard UIApplication.shared.applicationState == .active,
+              let viewController = UIApplication.shared.topViewController,
+              viewController.presentedViewController == nil,
+              viewController.viewIfLoaded?.window != nil else {
+            NotificationCenter.default.addObserver(self, selector: #selector(presentUnreadableFilesAlert),
+                                                   name: UIApplication.didBecomeActiveNotification, object: nil)
+            return
+        }
+
+        let format = NSLocalizedString("UNREADABLE_FILES_MESSAGE",
+                                       value: "The app closed unexpectedly while reading %@, so it was moved to the “%@” folder and will be skipped. You can delete it in the Files app.",
+                                       comment: "")
+        let message = String(format: format, unreadableFileNames.joined(separator: ", "),
+                             MediaLibraryService.unreadableFolderName)
+        unreadableFileNames = []
+        VLCAlertViewController.alertViewManager(title: NSLocalizedString("UNREADABLE_FILES_TITLE",
+                                                                         value: "Damaged File Skipped",
+                                                                         comment: ""),
+                                                errorMessage: message,
+                                                viewController: viewController)
+    }
+#endif
 }
